@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from typing import cast
 import librosa
+from numba import jit, prange
 import numpy as np
 import hashlib
 
@@ -362,24 +363,39 @@ def extract_dataset_features(
 	return output_path
 
 
+@jit(parallel=True, cache=True)
 def _flatten_feature_by_dimension(data: np.ndarray) -> np.ndarray:
 	"""Flatten observation axes while preserving feature dimensions."""
 	if data.ndim != 3:
 		raise ValueError(f"Expected a 3D feature array, got shape {data.shape}")
-	return np.moveaxis(data, 1, -1).reshape(-1, data.shape[1])
+	segments, dimensions, windows = data.shape
+	result = np.empty((segments * windows, dimensions), dtype=data.dtype)
+	for row in prange(segments * windows):
+		segment = row // windows
+		window = row % windows
+		for dimension in range(dimensions):
+			result[row, dimension] = data[segment, dimension, window]
+	return result
 
-
+@jit(parallel=True, cache=True)
 def _restore_feature_shape(
 	transformed: np.ndarray,
 	original_shape: tuple[int, ...],
 ) -> np.ndarray:
 	"""Restore ``(segments, dimensions, windows)`` after processing."""
 	segments, dimensions, windows = original_shape
-	return np.moveaxis(
-		transformed.reshape(segments, windows, dimensions),
-		-1,
-		1,
-	)
+	if transformed.shape != (segments * windows, dimensions):
+		raise ValueError(
+			f"Expected transformed shape {(segments * windows, dimensions)}, "
+			f"got {transformed.shape}"
+		)
+	result = np.empty((segments, dimensions, windows), dtype=transformed.dtype)
+	for row in prange(segments * windows):
+		segment = row // windows
+		window = row % windows
+		for dimension in range(dimensions):
+			result[segment, dimension, window] = transformed[row, dimension]
+	return result
 
 
 def flatten_dict(d: dict[str, np.ndarray], sparse=False):

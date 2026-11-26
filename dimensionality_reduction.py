@@ -1,21 +1,22 @@
 from itertools import combinations
 from pathlib import Path
-from time import perf_counter
 from typing import cast
 
 import joblib
+from numba import jit
 import numpy as np
 import scipy
 import scipy.optimize
 import scipy.sparse
 from scipy.sparse.linalg import LinearOperator, lsmr
 import scipy.special
-from sklearn.linear_model import LogisticRegression
 from tqdm import tqdm
+import os
+import pandas as pd
 
-from downstream_tasks import compute_accuracy_genre_classification, extract_gtzan
+from downstream_tasks import TaskType, ValidType, downstream_task, extract_gtzan, task_options
 from features import FEATURE_NAMES, FeatureExtractor, _flatten_feature_by_dimension, flatten_dict
-from qfm_inference import compute_wmf, extract_and_infer_qfm_embeddings, infer_qfm_embeddings, postprocessing, transform
+from qfm_inference import compute_wmf, infer_qfm_embeddings, postprocessing, transform
 from qfm_training import _read_unigram_archive
 
 def T(feature_sets_kept, feature_sets_length):
@@ -124,7 +125,7 @@ def build_transformation(A, b=None):
 	if b is None:
 		return lambda X, _: X @ A.T
 	else:
-		return lambda X, N: X @ A.T + np.ones((N, 1)) @ b.T
+		return lambda X, N: X @ A.T + np.outer(np.ones((N, 1)), b.T)
 
 def compute_delta(X, X_tilde):
 	deltaX = {
@@ -135,10 +136,10 @@ def compute_delta(X, X_tilde):
 
 def get_N_params(feature_sets_kept, feature_sets_length):
 	Kprime = sum(feature_sets_length.values())
-	Ktilde = sum(feature_sets_length[feature_name] for feature_name in feature_sets_kept if feature_sets_kept[feature_name])
+	Ktilde = sum([feature_sets_length[feature_name] for feature_name in feature_sets_kept if feature_sets_kept[feature_name]])
 	return Ktilde * (Kprime - Ktilde), Kprime - Ktilde # blocks for i,j in J are identity for A, and 0 for b.
 
-def compute_accuracy_pseudoinverse(dataset, model, feature_sets_kept, Mi, Ki, model_type = lambda: LogisticRegression(max_iter=50000)):
+def compute_metrics_pseudoinverse(model, feature_sets_kept, Mi, Ki, model_factory = None, valid: ValidType = "combine", extraction_function=None, **kwargs):
 	A_G = T(feature_sets_kept, Mi)
 	A_G_tilde = np.transpose(A_G)
 	transformation_G = build_transformation(A_G_tilde)
@@ -147,7 +148,24 @@ def compute_accuracy_pseudoinverse(dataset, model, feature_sets_kept, Mi, Ki, mo
 	A_U_tilde = np.transpose(A_U)
 	transformation_U = build_transformation(A_U_tilde)
 
-	return test_transformations(A_U, A_G, transformation_U, transformation_G, model, model_type, dataset), A_G_tilde, np.zeros((A_G.shape[1])), A_U_tilde, np.zeros((A_U.shape[1]))
+	return test_transformations(A_U, A_G, transformation_U, transformation_G, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, np.zeros((A_G.shape[1])), A_U_tilde, np.zeros((A_U.shape[1]))
+
+@jit(cache=True)
+def matvec_matrix_operations(A, b, A0, b0, A1, B1, A2, B2):
+	X1 = (A - A0).T
+	X2 = (b - b0).T
+
+	R = A1 @ X1 @ B1 + A2 @ X2 @ B2
+
+	return R.ravel()
+
+@jit(cache=True)
+def rmatvec_matrix_operations(z, m, n, A1, B1, A2, B2):
+	Z = z.reshape(m, n)
+
+	GA = B1 @ Z.T @ A1
+	Gb = B2 @ Z.T @ A2
+	return GA, Gb
 
 def solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, feature_sets_length, x0=None):
 	# solve argmin ||A1 X1 B1 + A2 X2 B2 - Y||_F
@@ -172,18 +190,12 @@ def solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, feature_set
 	def matvec(x):
 		A, b = build_T_tilde(x, feature_sets_kept, feature_sets_length)
 
-		X1 = (A - A0).T
-		X2 = (b - b0).T
-
-		R = A1 @ X1 @ B1 + A2 @ X2 @ B2
-
-		return R.ravel()
+		
+		return matvec_matrix_operations(A, b, A0, b0, A1, B1, A2, B2)
 
 	def rmatvec(z):
-		Z = z.reshape(m, n)
-
-		GA = B1 @ Z.T @ A1
-		Gb = B2 @ Z.T @ A2
+		
+		GA, Gb = rmatvec_matrix_operations(z, m, n, A1, B1, A2, B2)
 
 		return build_T_tilde_adjoint(GA, Gb, feature_sets_kept, feature_sets_length)
 	
@@ -212,7 +224,6 @@ def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, p
 	if (len([feature_name for feature_name in feature_sets_kept if feature_sets_kept[feature_name]]) == len(feature_sets_kept)):
 		M = sum(Mi.values())
 		return np.eye(M), np.zeros((M, 1))
-	started_at = perf_counter()
 
 	G = infer_qfm_embeddings(features, to_return="G1", feature_sets_kept=feature_sets_kept)	
 	
@@ -266,9 +277,9 @@ def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, p
 		x0 = None
 	A_G_tilde, b_G_tilde = solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, Mi, x0=x0)
 
-	print(f"Optimization for G completed in {perf_counter() - started_at:.2f} seconds.")
 	return (A_G_tilde, b_G_tilde)
 
+@jit(cache=True)
 def li_adjoint(A, Kprime, start, feature_name):
 	if (feature_name == "qf_total"):
 		return A
@@ -276,18 +287,71 @@ def li_adjoint(A, Kprime, start, feature_name):
 	A_Kprime[:, start:start + A.shape[1]] = A
 	return A_Kprime
 
+@jit(cache=True)
 def diag_2d_to_3d(A):
 	return A[:, :, None] * np.eye(A.shape[1])[None, :, :]
 
+@jit(cache=True)
 def sigmoid(k, x):
-	return scipy.special.expit(k * x)
+	return 0.5 * (1.0 + np.tanh(0.5 * k * x))
+
+@jit(cache=True)
+def compute_feature_gradient(Ui_tilde, Wi_tilde, Vi, X, alpha, lambda_,
+							 k_sigmoid, use_pi_tilde_approx,
+							 flattened_U_transformed, Kprime, start_Ki,
+							 feature_name):
+	Di = Vi.shape[1]
+	N = Ui_tilde.shape[0]
+	Oi_tilde = 1 + alpha * Ui_tilde
+	pi_tilde = (Ui_tilde > 0).astype(np.int64)
+
+	to_inverse = np.zeros((N, Di, Di), dtype=Ui_tilde.dtype)
+	for sample in range(N):
+		for row in range(Di):
+			for col in range(Di):
+				value = 0.0
+				for item in range(Ui_tilde.shape[1]):
+					value += Vi[item, row] * Oi_tilde[sample, item] * Vi[item, col]
+				to_inverse[sample, row, col] = value
+				if (row == col):
+					to_inverse[sample, row, col] += lambda_
+
+	solved_X = np.empty((N, Di), dtype=X.dtype)
+	for sample in range(N):
+		solved_X[sample, :] = np.linalg.solve(to_inverse[sample], X[sample])
+
+	solved_X_ViT = solved_X @ Vi.T
+	diag_Xprime = solved_X_ViT * (pi_tilde - Wi_tilde @ Vi.T)
+
+	li_star_diag_star_Xprime = li_adjoint(
+		alpha * diag_Xprime,
+		Kprime,
+		start_Ki,
+		feature_name,
+	)
+	q_total = li_star_diag_star_Xprime
+	if (use_pi_tilde_approx):
+		pi_tilde_approx = sigmoid(k_sigmoid, Ui_tilde)
+		X_doubleprime = Oi_tilde * solved_X_ViT
+		sigma_derivative = k_sigmoid * pi_tilde_approx * (1 - pi_tilde_approx)
+		sigma_derivative_X_doubleprime = sigma_derivative * X_doubleprime
+		li_star_sigma_derivative_X_doubleprime = li_adjoint(
+			sigma_derivative_X_doubleprime,
+			Kprime,
+			start_Ki,
+			feature_name,
+		)
+		q_total += li_star_sigma_derivative_X_doubleprime
+
+	gradient_A = q_total.T @ flattened_U_transformed
+	gradient_b = q_total.sum(axis=0)
+	return gradient_A, gradient_b, to_inverse
 
 def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, pca, old_T_U_tilde=None, k_sigmoid=5, use_pi_tilde_approx=True, force_positive_parameters=False, l2_regularization=1e-2, check_conditioning=False):
 	N_params_A, N_params_b = get_N_params(feature_sets_kept, Ki)
 	if (N_params_A + N_params_b == 0):
 		return build_T_tilde([], feature_sets_kept, Ki)
 	
-	started_at = perf_counter()
 
 	U = cast(dict, infer_qfm_embeddings(features, to_return="unigram", feature_sets_kept=feature_sets_kept))	
 	W = compute_wmf(U)
@@ -295,7 +359,6 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	T_U = T(feature_sets_kept, Ki)
 
 	N = list(W.values())[0].shape[0]
-	ones = np.ones((N, 1))
 
 	all_feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
 
@@ -307,8 +370,8 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	indices_W = {}
 	start = 0
 	for feature_name in FEATURE_NAMES:
-		end = start + Mi[feature_name]
-		start = end + W[feature_name].shape[1]
+		end = start + G[f"{feature_name}_mean"].shape[1] + G[f"{feature_name}_std"].shape[1]
+		start = end + Ki[feature_name]
 		indices_W[feature_name] = ((end, start))
 
 	end = start + W["qf_total"].shape[1]
@@ -335,10 +398,10 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	Kprime = last_start_Ki
 
 	flattened_U = cast(scipy.sparse.csr_matrix, flatten_dict(U, sparse=True))
-	flattened_U_transformed = flattened_U @ T_U.T
+	flattened_U_transformed = flattened_U.toarray() @ T_U.T
 	E = postprocessing(scalers, pca, G, W)
+
 	def to_optimize(theta):
-		started_at2 = perf_counter()
 		if (force_positive_parameters):
 			T_U_tilde_parameters = scipy.special.softplus(theta)
 		else:
@@ -365,48 +428,29 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 				Ui_tilde = flattened_U_tilde.toarray()
 			else:
 				Ui_tilde = U_tilde[feature_name].toarray()
-			Oi_tilde = 1 + alpha * Ui_tilde
-			pi_tilde = (Ui_tilde > 0).astype(int)
-
 			X = deltaE_RprimeT[:, start:end]
-			Ci_tilde = Oi_tilde[:, :, None]
-			to_inverse = np.matmul(
-				Vi.T[None, :, :],
-				Ci_tilde * Vi[None, :, :],
-			) + lambda_ * np.eye(Di)[None, :, :]
-			solved_X = np.linalg.solve(to_inverse, X[:, :, None])[:, :, 0]
+			feature_gradient_A, feature_gradient_b, to_inverse = compute_feature_gradient(
+				Ui_tilde,
+				Wi_tilde,
+				Vi,
+				X,
+				alpha,
+				lambda_,
+				k_sigmoid,
+				use_pi_tilde_approx,
+				flattened_U_transformed,
+				Kprime,
+				start_Ki[feature_name],
+				feature_name,
+			)
 
 			if (check_conditioning):
 				cond = np.linalg.cond(to_inverse)
 				if (np.max(cond) > 1e6):
 					print(f"ill-conditioned matrix for feature {feature_name} with condition number {np.max(cond):.2e}")
 
-			solved_X_ViT = solved_X @ Vi.T
-			diag_Xprime = solved_X_ViT * (pi_tilde - Wi_tilde @ Vi.T)
-
-			li_star_diag_star_Xprime = li_adjoint(
-				alpha * diag_Xprime,
-				Kprime,
-				start_Ki[feature_name],
-				feature_name,
-			)
-			q_total = li_star_diag_star_Xprime
-			if (use_pi_tilde_approx):
-				pi_tilde_approx = sigmoid(k_sigmoid, Ui_tilde)
-				X_doubleprime = Oi_tilde * solved_X_ViT
-				sigma_derivative = k_sigmoid * pi_tilde_approx * (1 - pi_tilde_approx)
-				sigma_derivative_X_doubleprime = sigma_derivative * X_doubleprime
-				li_star_sigma_derivative_X_doubleprime = li_adjoint(
-					sigma_derivative_X_doubleprime,
-					Kprime,
-					start_Ki[feature_name],
-					feature_name,
-				)
-				q_total += li_star_sigma_derivative_X_doubleprime
-
-
-			gradient_A += q_total.T @ flattened_U_transformed
-			gradient_b += q_total.sum(axis=0)
+			gradient_A += feature_gradient_A
+			gradient_b += feature_gradient_b
 		gradient = build_T_tilde_adjoint(gradient_A, gradient_b, feature_sets_kept, Ki)
 
 		L = np.linalg.norm(deltaE)**2  / (N*E.shape[1]) + l2_regularization * np.linalg.norm(T_U_tilde_parameters)**2 / len(T_U_tilde_parameters)
@@ -418,7 +462,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 		else:
 			gradient_theta = gradient
 		
-		print(f"loss: {L:.6f}, time elapsed: {perf_counter() - started_at2:.2f} seconds, min: {np.min(T_U_tilde_parameters):.6f}, max: {np.max(T_U_tilde_parameters):.6f}, gradient norm: {np.linalg.norm(gradient_theta):.6f}, gradient max: {np.max(gradient_theta):.6f}")
+		print(f"loss: {L:.6f}, min: {np.min(T_U_tilde_parameters):.6f}, max: {np.max(T_U_tilde_parameters):.6f}, gradient norm: {np.linalg.norm(gradient_theta):.6f}, gradient max: {np.max(gradient_theta):.6f}")
 		return L, 2*gradient_theta
 
 	if (old_T_U_tilde is not None):
@@ -439,11 +483,9 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	else:
 		theta_opt = x
 	T_tilde = build_T_tilde(theta_opt, feature_sets_kept, Ki)
-	print(f"Optimization for U completed in {perf_counter() - started_at:.2f} seconds.")
 	return T_tilde
 
-def optimization_G_and_U(features, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5):
-	started_at = perf_counter()
+def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
@@ -457,12 +499,11 @@ def optimization_G_and_U(features, feature_sets_kept, Mi, Ki, scalers, pca, n_re
 	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
 
 	for _ in tqdm(range(n_repeats)):
-		A_G_tilde, b_G_tilde = optimization_G(features, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, old_T_G_tilde=(A_G_tilde, b_G_tilde))
+		A_G_tilde, b_G_tilde = optimization_G(features_G, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, old_T_G_tilde=(A_G_tilde, b_G_tilde))
 		T_G_tilde = lambda G, N: G @ A_G_tilde.T + np.ones((N, 1)) @ b_G_tilde.T
-		A_U_tilde, b_U_tilde = optimization_U(features, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, old_T_U_tilde=(A_U_tilde, b_U_tilde))
+		A_U_tilde, b_U_tilde = optimization_U(features_U, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, old_T_U_tilde=(A_U_tilde, b_U_tilde))
 		T_U_tilde = lambda U, N: U @ A_U_tilde.T + np.ones((N, 1)) @ b_U_tilde.T 
 
-	print(f"Optimization for G and U completed in {perf_counter() - started_at:.2f} seconds.")
 	return A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
 
 def get_Mi_Ki(model_path = "training/fma_small", clustering_method = "kmeans"):
@@ -475,13 +516,51 @@ def get_Mi_Ki(model_path = "training/fma_small", clustering_method = "kmeans"):
 
 	return Mi, Ki
 
-def compute_importances_subsets(dataset, model, Mi, Ki, fn, max_subset_size = len(FEATURE_NAMES) - 1, model_type = lambda: LogisticRegression(max_iter=50000), filename=None, *args, **kwargs):
+def _metrics_from_cached_transformations(model, feature_sets_kept, Mi, Ki, model_factory, transformations, valid: ValidType = "combine", extraction_function=None, **kwargs):
+	T_G = T(feature_sets_kept, Mi)
+	T_U = T(feature_sets_kept, Ki)
+	A_G_tilde = transformations["A_G_tilde"]
+	b_G_tilde = transformations.get("b_G_tilde")
+	A_U_tilde = transformations["A_U_tilde"]
+	b_U_tilde = transformations.get("b_U_tilde")
+
+	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
+	T_U_tilde = build_transformation(A_U_tilde, b_U_tilde)
+
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs)
+
+def _cached_subset_transformations(archive, subset_key):
+	A_G_key = f"{subset_key}_A_G_tilde"
+	b_G_key = f"{subset_key}_b_G_tilde"
+	A_U_key = f"{subset_key}_A_U_tilde"
+	b_U_key = f"{subset_key}_b_U_tilde"
+
+	if A_G_key not in archive or A_U_key not in archive:
+		return None
+
+	return {
+		"A_G_tilde": archive[A_G_key],
+		"b_G_tilde": archive[b_G_key] if b_G_key in archive else None,
+		"A_U_tilde": archive[A_U_key],
+		"b_U_tilde": archive[b_U_key] if b_U_key in archive else None,
+	}
+
+def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, max_subset_size = len(FEATURE_NAMES) - 1, filename=None, overwrite=False, valid: ValidType = "combine", extraction_function=extract_gtzan, task_name: TaskType = "genre_classification", *args, **kwargs):
 	feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
-	accuracies = {}
+	metrics = {}
+	embeddings = {}
+	models = {}
 	subsets = [list(combinations(feature_sets.keys(), r)) for r in range(1, max_subset_size + 1)]  
-	subsets = [list(sublist) for g in subsets for sublist in g]  
+	subsets = [list(sublist) for g in subsets for sublist in g] 
+
+	dataset = extraction_function(valid="test")
+	dataset_extraction_function = lambda *args, **kwargs: dataset
 
 	transformations = {}
+	transformations_path = f"training/fma_small/transformations_{filename}.npz" if filename is not None else None
+	if transformations_path is not None and not overwrite and Path(transformations_path).is_file():
+		with np.load(transformations_path) as archive:
+			transformations = {key: archive[key].copy() for key in archive.files}
 
 	for subset in tqdm(subsets):
 		feature_sets_kept = feature_sets.copy()
@@ -489,18 +568,66 @@ def compute_importances_subsets(dataset, model, Mi, Ki, fn, max_subset_size = le
 			feature_sets_kept[feature_name] = False
 
 		subset_key = "_".join(subset)
-		accuracies[subset_key], A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = fn(dataset, model, feature_sets_kept, Mi, Ki, model_type=model_type, *args, **kwargs)
+		cached = _cached_subset_transformations(transformations, subset_key)
 
-		transformations[f"{subset_key}_A_G"] = A_G_tilde
-		transformations[f"{subset_key}_b_G"] = b_G_tilde
-		transformations[f"{subset_key}_A_U"] = A_U_tilde
-		transformations[f"{subset_key}_b_U"] = b_U_tilde
+		if (type(model) == dict):
+			_model = model[subset_key]
+		else:
+			_model = model
 
-	baseline = fn(dataset, model, feature_sets, Mi, Ki)[0]
-	importances = {"_".join(subset): (baseline - accuracies["_".join(subset)]) / baseline for subset in subsets}
-	if (filename is not None):
-		np.savez_compressed(f"training/fma_small/transformations_{filename}.npz", **transformations)
-	return accuracies, importances
+		if cached is not None:
+			metric, embedding, _model = _metrics_from_cached_transformations(
+				_model, feature_sets_kept, Mi, Ki, model_factory, cached, valid=valid, extraction_function=dataset_extraction_function, task_name=task_name)
+		else:
+			metric = None
+			embedding = None
+			_model = None
+
+		if metric is None:
+			(metric, embedding, _model), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = fn(
+				_model, feature_sets_kept, Mi, Ki,
+				model_factory=model_factory, valid=valid, exmetrtraction_function=dataset_extraction_function, task_name=task_name, *args, **kwargs
+			)
+			cached = {
+				"A_G_tilde": A_G_tilde,
+				"b_G_tilde": b_G_tilde,
+				"A_U_tilde": A_U_tilde,
+				"b_U_tilde": b_U_tilde,
+			}
+
+		metrics[subset_key] = metric
+		embeddings[subset_key] = embedding
+		models[subset_key] = _model
+		transformations[f"{subset_key}_A_G_tilde"] = cached["A_G_tilde"] # pyright: ignore[reportOptionalSubscript]
+		transformations[f"{subset_key}_b_G_tilde"] = cached["b_G_tilde"] # pyright: ignore[reportOptionalSubscript]
+		transformations[f"{subset_key}_A_U_tilde"] = cached["A_U_tilde"] # pyright: ignore[reportOptionalSubscript]
+		transformations[f"{subset_key}_b_U_tilde"] = cached["b_U_tilde"] # pyright: ignore[reportOptionalSubscript]
+
+	_, baseline, baseline_embeddings, _model = downstream_task(
+		task_name=task_name,
+		embeddings_model="QFM",
+		extraction_function=dataset_extraction_function,
+		model_factory=model_factory,
+		load_existing=True,
+		valid=valid,
+		train=False,
+		save=False
+	)
+
+	importances = {}
+	losses = {}
+	for subset in subsets:
+		subset_key = "_".join(subset)
+		if (type(metrics[subset_key]) == tuple):
+			for i in range(len(metrics[subset_key])):
+				importances[f"{subset_key}_{i}"] = (baseline[i] - metrics[subset_key][i]) / baseline[i]
+		else:
+			importances[subset_key] = (baseline - metrics[subset_key]) / baseline
+		losses[subset_key] = (1/np.prod(baseline_embeddings.shape)) * np.linalg.norm(baseline_embeddings - embeddings[subset_key])**2
+	
+	if transformations_path is not None:
+		np.savez_compressed(transformations_path, **transformations)
+	return metrics, importances, losses, models
 
 def test_first_order_approximation(importances, max_subset_size = len(FEATURE_NAMES) - 1):
 	feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
@@ -512,18 +639,19 @@ def test_first_order_approximation(importances, max_subset_size = len(FEATURE_NA
 		absolute_errors_i = []
 		for subset in subsets[i-1]:
 			subset_key = "_".join(subset)
-			approx_importance = sum(importances[feature_name] for feature_name in subset)
+			approx_importance = np.sum([importances[feature_name] for feature_name in subset])
 			actual_importance = importances[subset_key]
 			error = (actual_importance - approx_importance) / actual_importance
-			absolute_error = abs(error)
+			absolute_error = np.abs(error)
 			errors_i.append(error)
 			absolute_errors_i.append(absolute_error)
 		errors.append(np.mean(errors_i))
 		absolute_errors.append(np.mean(absolute_errors_i))
 
+	@jit
 	def compute_weighted_mean(errors):
-		total_samples = sum(len(subset) for subset in subsets[1:])
-		weighted_mean = sum(errors[i] * len(subsets[i+1]) for i in range(len(errors))) / total_samples
+		total_samples = np.sum([len(subset) for subset in subsets[1:]])
+		weighted_mean = np.sum([errors[i] * len(subsets[i+1]) for i in range(len(errors))]) / total_samples
 		return weighted_mean
 	return {
 		"errors": errors,
@@ -552,21 +680,39 @@ def load_model_and_features(n_samples = None):
 
 	return scalers, pca, flattened_features
 
-def test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_type, dataset):
-	if (model == None):
-		train_embeddings = extract_and_infer_qfm_embeddings(dataset.X_train, features_path=f"training/gtzan_train_features.npz", transformation_G=lambda G: T_G_tilde(G @ T_G.T, len(dataset.X_train)), transformation_U=lambda U: T_U_tilde(U @ T_U.T, len(dataset.X_train)))
-		model = model_type()
-		model.fit(train_embeddings, dataset.y_train)
+def test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model=None, model_factory=None, task_name: TaskType = "genre_classification", dataset_path=None, sample_rate=22050, hop_size=512, qfm_path="training/fma_small", clustering_method="kmeans", extraction_function=None, task_dataset_name=None, scoring_function=None, prediction_method=None, load_existing=False, valid: ValidType = "combine", feature_sets_kept=None):
+	train = True
+	if model is not None:
+		model_factory = lambda: model
+		train = False
+		
 
-	test_embeddings = extract_and_infer_qfm_embeddings(dataset.X_test, features_path=f"training/gtzan_test_features.npz", transformation_G=lambda G: T_G_tilde(G @ T_G.T, len(dataset.X_test)), transformation_U=lambda U: T_U_tilde(U @ T_U.T, len(dataset.X_test)))
-	predictions = model.predict_proba(test_embeddings)
-	
-	accuracy = compute_accuracy_genre_classification(dataset.y_test, predictions, model)
-	return accuracy
+	_, score, embeddings, model = downstream_task(
+		task_name=task_name,
+		embeddings_model="QFM",
+		dataset_path=dataset_path,
+		sample_rate=sample_rate,
+		hop_size=hop_size,
+		qfm_path=qfm_path,
+		clustering_method=clustering_method,
+		extraction_function=extraction_function,
+		model_factory=model_factory,
+		scoring_function=scoring_function,
+		prediction_method=prediction_method,
+		load_existing=load_existing,
+		valid=valid,
+		task_dataset_name=task_dataset_name,
+		transformation_G=lambda G: T_G_tilde(G @ T_G.T, G.shape[0]),
+		transformation_U=lambda U: T_U_tilde(U @ T_U.T, U.shape[0]),
+		feature_sets_kept=feature_sets_kept,
+		train=train,
+		save=False
+	)
+	return score, embeddings, model
 
 
-def compute_accuracy_after_optimization_G(dataset, model, feature_sets_kept, Mi, Ki, T_U_tilde=None, model_type=lambda: LogisticRegression(max_iter=50000), n_samples=None):
-	scalers, pca, flattened_features = load_model_and_features(n_samples)
+def compute_metrics_after_optimization_G(model, feature_sets_kept, Mi, Ki, T_U_tilde=None, model_factory=None, n_samples_G=None, valid: ValidType = "combine", extraction_function=None, **kwargs):
+	scalers, pca, flattened_features = load_model_and_features(n_samples_G)
 	T_U = T(feature_sets_kept, Ki)
 	if (T_U_tilde is None):
 		T_U_tilde = lambda U, N: U @ np.transpose(T_U).T
@@ -578,10 +724,10 @@ def compute_accuracy_after_optimization_G(dataset, model, feature_sets_kept, Mi,
 
 	T_G_tilde = lambda U, N: U @ A_G_tilde.T + np.ones((N, 1)) @ b_G_tilde.T
 
-	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_type, dataset), A_G_tilde, b_G_tilde, T_U.T, np.zeros((T_G.shape[1]))
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, b_G_tilde, T_U.T, np.zeros((T_U.shape[1]))
 
-def compute_accuracy_after_optimization_U(dataset, model, feature_sets_kept, Mi, Ki, T_G_tilde=None, model_type=lambda: LogisticRegression(max_iter=50000), n_samples=100):
-	scalers, pca, flattened_features = load_model_and_features(n_samples)
+def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_tilde=None, model_factory=None, n_samples_U=10, valid: ValidType = "combine", extraction_function=None, **kwargs):
+	scalers, pca, flattened_features = load_model_and_features(n_samples_U)
 	T_G = T(feature_sets_kept, Mi)
 	if (T_G_tilde is None):
 		T_G_tilde = lambda G, N: G @ np.transpose(T_G).T
@@ -593,27 +739,73 @@ def compute_accuracy_after_optimization_U(dataset, model, feature_sets_kept, Mi,
 
 	T_U_tilde = lambda U, N: U @ A_U_tilde.T + np.ones((N, 1)) @ b_U_tilde.T
 
-	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_type, dataset), T_G.T, np.zeros((T_G.shape[1])), A_U_tilde, b_U_tilde
+	# FIXME: T_G.T does not have the right shape ? (always the same for all subsets)
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), T_G.T, np.zeros((T_G.shape[1])), A_U_tilde, b_U_tilde
 
-def compute_accuracy_after_optimization_G_and_U(dataset, model, feature_sets_kept, Mi, Ki, model_type=lambda: LogisticRegression(max_iter=50000), n_samples=10, n_repeats=3):
+def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki, model_factory=None, n_samples_G=1000, n_samples_U=100, n_repeats=3, valid: ValidType = "combine", extraction_function=None, **kwargs):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
-	scalers, pcas, flattened_features = load_model_and_features(n_samples)
+	scalers, pcas, flattened_features_G = load_model_and_features(n_samples_G)
+	scalers, pcas, flattened_features_U = load_model_and_features(n_samples_U)
 	
-	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats)
+	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats)
 	T_U_tilde = build_transformation(A_U_tilde, b_U_tilde)
 	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
 
-	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_type, dataset), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
+
+def get_all_saved_transformations(path = "training/fma_small"):
+	transformations = []
+	filesinpath = [f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f))]
+	for file in filesinpath:
+		if ("transformations" in file and "npz" in file):
+			key = file.split("transformations_")[1].split(".npz")[0]
+			transformations.append(key)
+	return transformations
+
+def try_all_saved_transformations(task_name: TaskType):
+	Mi, Ki = get_Mi_Ki()
+	extraction_function = task_options[task_name]["extraction_function"]
+	importances = {}
+	losses = {}
+	models = {}
+	dataset = extraction_function(valid="test")
+	dataset_extraction_function = lambda *args, **kwargs: dataset
+	# TODO U_no_sigmoid_samples=100 et U_sigmoid_samples=100 a lancer
+
+	models_path = f"training/fma_small/models/{task_name}_models.joblib"
+	if os.path.exists(models_path):
+		models = joblib.load(models_path)
+	# for file in get_all_saved_transformations():
+	for file in ["U_no_sigmoid_samples=100", "U_sigmoid_samples=100"]:
+		if file in models:
+			models_file = models[file]
+		else:
+			models_file = None
+		print(f"Computing importances for transformations in {file}...")
+		_, importances_file, losses_file, models_file = compute_importances_subsets(Mi, Ki, None, model=models_file, filename=file, task_name=task_name, extraction_function=dataset_extraction_function)
+		importances[file] = importances_file
+		losses[file] = losses_file
+		models[file] = models_file
+
+		dataframe_importances = pd.DataFrame(importances)
+		dataframe_importances.to_csv(f"training/fma_small/transformations_importances_{task_name}.csv")
+		dataframe_losses = pd.DataFrame(losses)
+		dataframe_losses.to_csv(f"training/fma_small/transformations_losses_{task_name}.csv")
+		joblib.dump(models, models_path)
+
 
 if (__name__ == "__main__"):
-	model = joblib.load(f"training/genre_classification_model_kmeans_fma_small.joblib")
-	dataset = extract_gtzan()
-	if dataset.X_valid is not None and dataset.y_valid is not None:
-		dataset.X_train.extend(dataset.X_valid)
-		dataset.y_train.extend(dataset.y_valid)
-	Mi, Ki = get_Mi_Ki()
-	accuracies, importances = compute_importances_subsets(dataset, None, Mi, Ki, compute_accuracy_after_optimization_G, filename="G_samples=None")
-	print("accuracies", accuracies)
-	print("importances", importances)
+	# model = joblib.load(f"training/genre_classification_model_kmeans_fma_small.joblib")
+	# dataset = extract_gtzan(valid="test")
+	# dataset_extraction_function = lambda *args, **kwargs: dataset
+	# Mi, Ki = get_Mi_Ki()
+	# metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_G_and_U, filename="G_and_U_sigmoid_samples_G=1000_samples_U=100_repeats=3", extraction_function=dataset_extraction_function, model=model)
+	# print("metrics", metrics)
+	# print("importances", importances)
+
+	# try_all_saved_transformations("genre_classification")
+	# try_all_saved_transformations("genre_clustering")
+	try_all_saved_transformations("emotion_recognition")
+

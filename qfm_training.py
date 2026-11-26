@@ -1,10 +1,10 @@
+from numba import jit, prange
 from sklearnex import patch_sklearn
 patch_sklearn(verbose=False)
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import perf_counter
 from typing import cast
 
 import joblib
@@ -28,6 +28,29 @@ PCA_COMPONENT_TARGETS: dict[str, float | str] = {
 	"patches": 0.99,
 }
 FINAL_PCA_TARGET = 0.97
+
+@jit(parallel=True, cache=True)
+def _compute_g1_feature(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+	"""Compute G1 means and standard deviations across the window axis."""
+	segments, dimensions, windows = data.shape
+	mean = np.empty((segments, dimensions), dtype=np.float32)
+	std = np.empty((segments, dimensions), dtype=np.float32)
+
+	for segment in prange(segments):
+		for dimension in range(dimensions):
+			total = 0.0
+			for window in range(windows):
+				total += data[segment, dimension, window]
+			mean_value = total / windows
+			mean[segment, dimension] = mean_value
+
+			squared_error = 0.0
+			for window in range(windows):
+				difference = data[segment, dimension, window] - mean_value
+				squared_error += difference * difference
+			std[segment, dimension] = np.sqrt(squared_error / windows)
+
+	return mean, std
 
 @data_from_file(
 	dataset_name="fma_small",
@@ -109,7 +132,6 @@ def sample_dataset_feature_windows(
 		)
 	)
 
-
 @data_from_file(
 	dataset_name="fma_small",
 	input_filename="sampled_features.npz",
@@ -151,16 +173,7 @@ def compute_G1(
 			name,
 			data.shape[2],
 		)
-		statistics[f"{name}_mean"] = np.mean(
-			data,
-			axis=2,
-			dtype=np.float32,
-		)
-		statistics[f"{name}_std"] = np.std(
-			data,
-			axis=2,
-			dtype=np.float32,
-		)
+		statistics[f"{name}_mean"], statistics[f"{name}_std"] = _compute_g1_feature(data)
 
 	return TaskResult(
 		result=statistics, 
@@ -171,7 +184,6 @@ def compute_G1(
 			elapsed,
 		)
 	)
-
 
 
 @data_from_file(
@@ -293,7 +305,6 @@ def whitening_pca_dataset_features(
 		timer_log=lambda elapsed: logging.info(
 			"PCA completed in %.2f seconds", elapsed
 		))
-
 
 @data_from_file(
 	dataset_name="fma_small",
@@ -478,7 +489,7 @@ def _write_unigram_archive(
 			payload[f"{name}_cluster_ids"] = cluster_ids[name]
 	np.savez_compressed(path, **payload)  # pyright: ignore[reportArgumentType]
 
-def build_unigram_kmeans(assignments, name: str, min_presence: float, windows_per_segment: int, inference=False, unigram_archive_path: str = ""):
+def build_unigram_kmeans(assignments, name: str, min_presence: float, windows_per_segment: int, inference=False, unigram_archive_path: str = "", kept_ids: np.ndarray | None = None):
 	if assignments.ndim != 1:
 		raise ValueError(
 			f"K-means assignments for {name} must be 1D, got {assignments.shape}"
@@ -762,7 +773,6 @@ def wmf_dataset_features(
 			f"{model_path} already exists; pass overwrite=True to replace it"
 		)
 
-	started_at = perf_counter()
 	unigram = sparse.csr_matrix(unigram_matrix, dtype=np.float32)
 	unigram_shape = cast(tuple[int, int], unigram.shape)
 	if unigram_shape[0] == 0 or unigram_shape[1] == 0:
@@ -808,7 +818,6 @@ def wmf_dataset_features(
 		user_factors.shape,
 		model_path,
 	)
-	logging.info("WMF completed in %.2f seconds", perf_counter() - started_at)
 	return output_path
 
 def extract_and_sample_features(
@@ -893,7 +902,6 @@ def train_factorization_stage(
 	if len(row_counts) != 1:
 		raise ValueError("All unigram matrices must have the same number of rows")
 
-	started_at = perf_counter()
 	for feature_number, name in enumerate(FEATURE_NAMES, start=1):
 		logging.info(
 			"Factorization stage %d/%d: WMF for %s",
@@ -934,10 +942,6 @@ def train_factorization_stage(
 		output_name="qf_total",
 		overwrite=True,
 	)
-	logging.info(
-		"Factorization stage completed in %.2f seconds",
-		perf_counter() - started_at,
-	)
 	return output_dir
 
 
@@ -972,7 +976,6 @@ def postprocessing_embeddings(
 				f"{path} already exists; pass overwrite=True to replace it"
 			)
 
-	started_at = perf_counter()
 	blocks: list[np.ndarray] = []
 	scalers: dict[str, RobustScaler] = {}
 	segment_count: int | None = None
@@ -1064,11 +1067,10 @@ def postprocessing_embeddings(
 	)
 	logging.info(
 		"Postprocessing completed: combined shape=%s, embeddings shape=%s, "
-		"components=%d in %.2f seconds",
+		"components=%d",
 		combined.shape,
 		embeddings.shape,
 		pca.n_components_,
-		perf_counter() - started_at,
 	)
 	return output_path
 

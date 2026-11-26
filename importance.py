@@ -1,5 +1,4 @@
 import inspect
-from time import perf_counter
 
 import joblib
 from matplotlib.figure import Figure
@@ -88,7 +87,6 @@ class ModelImportance:
 		return fig, ax
 
 	def permutation_importance(self, n_features_to_show: int = 10, n_repeats=50) -> tuple[Figure, Axes]:
-		started_at = perf_counter()
 		result = permutation_importance(self.pipeline, self.features_test_df, self.dataset.y_test, scoring=self.score_func, n_repeats=n_repeats, random_state=42, n_jobs=-1)
 		sorted_idx = result["importances_mean"].argsort()
 		
@@ -102,7 +100,6 @@ class ModelImportance:
 				print(f"feature {self.features_test_df.columns[i]}: "
 					f"{result['importances_mean'][i]:.3f}"
 					f" +/- {result['importances_std'][i]:.3f}")
-		print(f"Permutation importance computed in {perf_counter() - started_at:.2f} seconds")
 
 		return fig, ax
 
@@ -118,7 +115,6 @@ class ModelImportance:
 		)
 
 	def shap_importance(self, class_idx_to_plot: int = 0, n_samples = 100):
-		started_at = perf_counter()
 		def predict_fn(X):
 			x = np.stack(X.ravel()).reshape(*X.shape, -1)
 			reshaped = np.reshape(x, (x.shape[0], len(self.features_test_df.columns), -1))
@@ -189,11 +185,9 @@ class ModelImportance:
 		class_shap = shap_values[..., class_idx_to_plot] # type: ignore
 
 		shap.plots.bar(class_shap)
-		print(f"SHAP importance computed in {perf_counter() - started_at:.2f} seconds")	
 		return explainer, shap_values
 
 	def ale_importance(self, n_features_to_show: int = 10):
-		started_at = perf_counter()
 		results = {}
 
 		flattened_test = flatten_dict(self.features_test)
@@ -216,7 +210,6 @@ class ModelImportance:
 			results[self.features_test_df.columns[i]] = accumulated_local_effects(ale_pipeline, flattened_test, i, response_method=self.response_method)
 		main_importances = {feature_name: np.var(results[feature_name]["effects"]) for feature_name in results}
 		fig, ax = self.plot_importances(main_importances, n_features_to_show=n_features_to_show)
-		print(f"ALE importance computed in {perf_counter() - started_at:.2f} seconds")
 		return results, main_importances, fig, ax
 
 def compute_permutation_importance(importance: ModelImportance, task_name, qfm_model_name, n_features_to_show=10, n_repeats=50, *args, **kwargs):

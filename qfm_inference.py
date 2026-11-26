@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from time import perf_counter
 from typing import Callable, Literal, cast
 
 import joblib
@@ -162,7 +161,6 @@ def extract_features(audio_inputs, sample_rate, hop_size, features_path, sets_in
 			}
 
 	else:
-		started_at = perf_counter()
 		with ThreadPoolExecutor() as executor:
 			futures = [
 				executor.submit(
@@ -183,9 +181,14 @@ def extract_features(audio_inputs, sample_rate, hop_size, features_path, sets_in
 			):
 				feature_extractors[future_indices[future]] = future.result()
 		features = {
-			feature_name: np.array([getattr(extractor, feature_name) for extractor in feature_extractors]) 
+			feature_name: [getattr(extractor, feature_name) for extractor in feature_extractors] 
 			for feature_name in sets_included
 		}
+		features = {
+			feature_name: np.stack([arr[:, :min(x.shape[1] for x in features[feature_name])] for arr in features[feature_name]]) 
+			for feature_name in sets_included
+		}
+
 
 
 		if (features_path is not None):
@@ -193,7 +196,6 @@ def extract_features(audio_inputs, sample_rate, hop_size, features_path, sets_in
 				features_path,
 				**features, # pyright: ignore[reportArgumentType]
 			)
-		print(f"Feature extraction completed in {perf_counter() - started_at:.2f} seconds.")
 
 
 	sampled_features = sample_dataset_feature_windows.compute(features, n_samples=60).result

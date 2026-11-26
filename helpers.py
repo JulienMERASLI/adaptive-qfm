@@ -11,13 +11,14 @@ from dataclasses import dataclass
 from functools import wraps
 import inspect
 import logging
-from time import perf_counter, sleep
+from time import sleep
 from pathlib import Path
 from typing import Any, Callable, Generic, Iterator, Mapping, ParamSpec, Protocol, TypeVar, cast
 from zipfile import ZIP_DEFLATED, ZipFile
 import json
 import shutil
 
+from numba import jit
 import numpy as np
 
 
@@ -147,7 +148,6 @@ class ResumableJob:
 		self.checkpoint_path = self.checkpoint_dir / "manifest.json"
 		self.memmaps: dict[str, np.memmap] = {}
 		self.finished = False
-		self.started_at = perf_counter()
 
 		if overwrite and self.checkpoint_dir.exists():
 			shutil.rmtree(self.checkpoint_dir)
@@ -240,10 +240,6 @@ class ResumableJob:
 		self.memmaps.clear()
 		if self.finished:
 			shutil.rmtree(self.checkpoint_dir)
-		if exc_type is None:
-			elapsed = perf_counter() - self.started_at
-			logging.info("Completed %s in %.2f seconds", self.output_path.name, elapsed)
-
 
 def get_output_dir(dataset_name: str) -> Path:
 	"""Return the output directory for a dataset."""
@@ -332,7 +328,6 @@ def data_from_file(
 					"pass overwrite=True to replace it"
 				)
 
-			started_at = perf_counter()
 
 			with np.load(input_path, allow_pickle=False) as source:
 				if accepts_output_dir:
@@ -352,7 +347,6 @@ def data_from_file(
 			if (taskresult.model_file_saver is not None and model_path is not None):
 				atomic_write(model_path, taskresult.model_file_saver, ".tmp.joblib")
 
-			taskresult.timer_log(perf_counter() - started_at)
 
 			if (callable(taskresult.result)):
 				return taskresult.result(output_path)
@@ -361,13 +355,21 @@ def data_from_file(
 		return cast(DataFromFileCallable[..., R], wrapper)
 	return decorator
 
+@jit
 def chunk_mean(arr, N, axis=0):
     arr = np.asarray(arr)
 
     if arr.shape[axis] % N != 0:
         raise ValueError("Axis length must be divisible by N")
 
-    shape = list(arr.shape)
-    shape[axis:axis+1] = [shape[axis] // N, N]
+    if arr.ndim != 2 or axis != 0:
+        raise ValueError("chunk_mean currently supports only two-dimensional arrays on axis 0")
 
-    return arr.reshape(shape).mean(axis=axis+1)
+    result = np.empty((arr.shape[0] // N, arr.shape[1]), dtype=np.float64)
+    for i in range(result.shape[0]):
+        for k in range(arr.shape[1]):
+            total = 0.0
+            for j in range(N):
+                total += arr[i * N + j, k]
+            result[i, k] = total / N
+    return result

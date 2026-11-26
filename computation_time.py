@@ -1,11 +1,12 @@
 from time import perf_counter
 
 import librosa
+from numba import jit
 import numpy as np
 
 from features import FEATURE_NAMES, FeatureExtractor
 
-
+@jit(parallel=True)
 def measure_computation_time_feature_sets(audio_input, n_repeats=10, output_path="training/feature_sets_time.npz"):
 	times = {
 		feature_name: [] for feature_name in FEATURE_NAMES
