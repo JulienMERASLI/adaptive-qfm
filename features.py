@@ -363,7 +363,7 @@ def extract_dataset_features(
 	return output_path
 
 
-@jit(parallel=True, cache=True)
+@jit(parallel=True, )
 def _flatten_feature_by_dimension(data: np.ndarray) -> np.ndarray:
 	"""Flatten observation axes while preserving feature dimensions."""
 	if data.ndim != 3:
@@ -377,7 +377,7 @@ def _flatten_feature_by_dimension(data: np.ndarray) -> np.ndarray:
 			result[row, dimension] = data[segment, dimension, window]
 	return result
 
-@jit(parallel=True, cache=True)
+@jit(parallel=True, )
 def _restore_feature_shape(
 	transformed: np.ndarray,
 	original_shape: tuple[int, ...],

@@ -29,7 +29,7 @@ PCA_COMPONENT_TARGETS: dict[str, float | str] = {
 }
 FINAL_PCA_TARGET = 0.97
 
-@jit(parallel=True, cache=True)
+@jit(parallel=True, )
 def _compute_g1_feature(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 	"""Compute G1 means and standard deviations across the window axis."""
 	segments, dimensions, windows = data.shape
