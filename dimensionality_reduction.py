@@ -171,7 +171,7 @@ def rmatvec_matrix_operations(z, m, n, A1, B1, A2, B2):
 	Gb = B2 @ Z.T @ A2
 	return GA, Gb
 
-def solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, feature_sets_length, x0=None, use_pseudoinverse=True, damp=0):
+def solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, feature_sets_length, x0=None, use_pseudoinverse=True, damp: float = 0):
 	# solve argmin ||A1 X1 B1 + A2 X2 B2 - Y||_F
 
 	# Dimensions:
@@ -241,7 +241,7 @@ def solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, feature_set
 
 	return X1, X2, result
 
-def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, pca, old_T_G_tilde=None, use_pseudoinverse=True, damp=0):
+def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, pca, old_T_G_tilde=None, use_pseudoinverse=True, damp: float = 0):
 	if (len([feature_name for feature_name in feature_sets_kept if feature_sets_kept[feature_name]]) == len(feature_sets_kept)):
 		M = sum(Mi.values())
 		return np.eye(M), np.zeros((M, 1))
@@ -492,7 +492,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 		else:
 			gradient_theta = gradient
 		
-		print(f"loss: {L:.6f}, min: {np.min(T_U_tilde_parameters):.6f}, max: {np.max(T_U_tilde_parameters):.6f}, gradient norm: {np.linalg.norm(gradient_theta):.6f}, gradient max: {np.max(gradient_theta):.6f}")
+		# print(f"loss: {L:.6f}, min: {np.min(T_U_tilde_parameters):.6f}, max: {np.max(T_U_tilde_parameters):.6f}, gradient norm: {np.linalg.norm(gradient_theta):.6f}, gradient max: {np.max(gradient_theta):.6f}")
 		return L, 2*gradient_theta
 
 	if (old_T_U_tilde is not None):
@@ -515,7 +515,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	T_tilde = build_T_tilde(theta_opt, feature_sets_kept, Ki)
 	return T_tilde
 
-def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G=0, damp_U=1e-2):
+def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-2):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
@@ -771,7 +771,6 @@ def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_t
 
 	T_U_tilde = lambda U, N: U @ A_U_tilde.T + np.ones((N, 1)) @ b_U_tilde.T
 
-	# FIXME: T_G.T does not have the right shape ? (always the same for all subsets)
 	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), T_G.T, np.zeros((T_G.shape[1])), A_U_tilde, b_U_tilde
 
 def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki, model_factory=None, n_samples_G=1000, n_samples_U=100, n_repeats=3, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, damp_G=0, damp_U=1e-2, **kwargs):
@@ -781,7 +780,7 @@ def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki,
 	scalers, pcas, flattened_features_G = load_model_and_features(n_samples_G)
 	scalers, pcas, flattened_features_U = load_model_and_features(n_samples_U)
 	
-	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats, use_pseudoinverse=use_pseudoinverse, damp_G=0, damp_U=1e-2)
+	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats, use_pseudoinverse=use_pseudoinverse, damp_G=damp_G, damp_U=damp_U)
 	T_U_tilde = build_transformation(A_U_tilde, b_U_tilde)
 	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
 
@@ -798,7 +797,8 @@ def get_all_saved_transformations(path = "training/fma_small", limit=True):
 			transformations.append(key)
 	return transformations
 
-def try_all_saved_transformations(task_name: TaskType, limit):
+def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=True, transformations=None):
+	print(f"Trying all saved transformations for task {task_name}...")
 	Mi, Ki = get_Mi_Ki()
 	extraction_function = task_options[task_name]["extraction_function"]
 	importances = {}
@@ -808,10 +808,27 @@ def try_all_saved_transformations(task_name: TaskType, limit):
 	dataset_extraction_function = lambda *args, **kwargs: dataset
 
 	models_path = f"training/fma_small/models/{task_name}_models.joblib"
+	importances_path = f"training/fma_small/transformations_importances_{task_name}.csv"
+	losses_path = f"training/fma_small/transformations_losses_{task_name}.csv"
+	if (transformations is None):
+		transformations = get_all_saved_transformations(limit=limit)
 	if os.path.exists(models_path):
 		models = joblib.load(models_path)
-	for file in get_all_saved_transformations(limit=limit):
+	for file in transformations:
 		if file in models:
+			models_file = models[file]
+			if ignore_existing_models:
+				if os.path.exists(importances_path) and os.path.exists(losses_path):
+					dataframe_importances = pd.read_csv(importances_path, index_col=0)
+					dataframe_losses = pd.read_csv(losses_path, index_col=0)
+					if file in dataframe_importances.columns and file in dataframe_losses.columns:
+						importances[file] = dataframe_importances[file].to_dict()
+						losses[file] = dataframe_losses[file].to_dict()
+						continue
+	for file in transformations:
+		if file in models:
+			if (file in importances and file in losses):
+				continue
 			models_file = models[file]
 		else:
 			models_file = None
@@ -822,9 +839,9 @@ def try_all_saved_transformations(task_name: TaskType, limit):
 		models[file] = models_file
 
 		dataframe_importances = pd.DataFrame(importances)
-		dataframe_importances.to_csv(f"training/fma_small/transformations_importances_{task_name}.csv")
+		dataframe_importances.to_csv(importances_path)
 		dataframe_losses = pd.DataFrame(losses)
-		dataframe_losses.to_csv(f"training/fma_small/transformations_losses_{task_name}.csv")
+		dataframe_losses.to_csv(losses_path)
 		joblib.dump(models, models_path)
 
 def try_damp_optimization(task_name: TaskType, to_optimize: Literal["G", "U"], min=-6, max=3, **kwargs):
@@ -886,13 +903,16 @@ def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filen
 
 
 if (__name__ == "__main__"):
-	try_damp_optimization("genre_classification", "G", n_samples=1000, min=-6, max=3)
-	try_damp_optimization("genre_classification", "U", n_samples=100, min=-4, max=0)
+	model = joblib.load("training/genre_classification_model_kmeans_fma_small.joblib")
+	dataset = extract_gtzan(valid="test")
+	dataset_extraction_function = lambda *args, **kwargs: dataset
+	Mi, Ki = get_Mi_Ki()
+	metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_U, filename="U_no_sigmoid_samples_U=1000", extraction_function=dataset_extraction_function, model=model, n_samples_U=1000, use_pi_tilde_approx=False, force_positive_parameters=True)
+	print("metrics", metrics)
+	print("importances", importances)
 
-	# print("metrics", metrics)
-	# print("importances", importances)
 
-	# try_all_saved_transformations("genre_classification", True)
-	# try_all_saved_transformations("genre_clustering")
-	# try_all_saved_transformations("emotion_recognition")
-
+	try_transformations("genre_classification")
+	try_transformations("genre_clustering")
+	try_transformations("emotion_recognition")
+	# try_transformations("music_tagging")

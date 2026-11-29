@@ -103,11 +103,13 @@ def compute_wmf(unigrams, model_path="training/fma_small"):
 			len(wmf_model.user_factors) + unigram.shape[0], # type: ignore
 		)
 
-		return feature_name, wmf_model.recalculate_user(new_user_ids, unigram)
+		return wmf_model.recalculate_user(new_user_ids, unigram)
 
+	wmf_embeddings = {}
 	with threadpool_limits(limits=1, user_api="blas"):
-		return _parallel_dict_map(wmf_inputs, compute_embedding)
-	
+		for feature_name in wmf_inputs:
+			wmf_embeddings[feature_name] = compute_embedding((feature_name, wmf_inputs[feature_name]))
+	return wmf_embeddings	
 
 def postprocessing(scalers, pca, g1, wmf_embeddings):
 	scaled_blocks = {}
@@ -126,7 +128,18 @@ def postprocessing(scalers, pca, g1, wmf_embeddings):
 
 	return final_embeddings
 
-def extract_and_infer_qfm_embeddings(audio_inputs: list[np.ndarray], model_path="training/fma_small", clustering_method="kmeans", sample_rate=22050, hop_size=512, features_path: str | None = None, to_return: Literal["G1", "unigram"] | None = None, transformation_G: Callable | None = None, transformation_U: Callable | None = None, feature_sets_kept={feature_name: True for feature_name in FEATURE_NAMES}) -> np.ndarray:
+def extract_and_infer_qfm_embeddings(
+	audio_inputs: list[np.ndarray],
+	model_path="training/fma_small",
+	clustering_method="kmeans",
+	sample_rate=22050,
+	hop_size=512,
+	features_path: str | None = None,
+	to_return: Literal["G1", "unigram"] | None = None,
+	transformation_G: Callable | None = None,
+	transformation_U: Callable | None = None,
+	feature_sets_kept={feature_name: True for feature_name in FEATURE_NAMES},
+) -> np.ndarray:
 	"""
 	Infer QFM embeddings for a list of audio inputs.
 
@@ -146,19 +159,37 @@ def extract_and_infer_qfm_embeddings(audio_inputs: list[np.ndarray], model_path=
 		feature_name, feature = item
 		return feature_name, _flatten_feature_by_dimension(feature)
 
-	flattened_features = _parallel_dict_map(features, flatten_feature)
-
-	return infer_qfm_embeddings(flattened_features, model_path=model_path, clustering_method=clustering_method, to_return=to_return, transformation_G=transformation_G, transformation_U=transformation_U, feature_sets_kept=feature_sets_kept)
+	flattened_features = _parallel_dict_map(
+		features,
+		flatten_feature,
+	)
+	return infer_qfm_embeddings(
+		flattened_features,
+		model_path=model_path,
+		clustering_method=clustering_method,
+		to_return=to_return,
+		transformation_G=transformation_G,
+		transformation_U=transformation_U,
+		feature_sets_kept=feature_sets_kept,
+	)
 	
 
 def extract_features(audio_inputs, sample_rate, hop_size, features_path, sets_included={feature_name: True for feature_name in FEATURE_NAMES}):
 	features = None
+	sampled_cache = False
 	if (features_path is not None) and Path(features_path).exists():
 		with np.load(features_path) as cached_features:
+			sampled_cache = (
+				"__sampled__" in cached_features
+				and bool(cached_features["__sampled__"])
+			)
 			features = {
 				feature_name: cached_features[feature_name]
-				for feature_name in cached_features
+				for feature_name in FEATURE_NAMES
+				if feature_name in cached_features
 			}
+		if sampled_cache:
+			return features
 
 	else:
 		with ThreadPoolExecutor() as executor:

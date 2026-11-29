@@ -1,6 +1,8 @@
 from dataclasses import dataclass
+import json
 from pathlib import Path
-from typing import Callable, Generic, Literal, TypeVar, TypedDict, cast, get_args
+from tempfile import TemporaryDirectory
+from typing import Callable, Generic, Iterator, Literal, TypeVar, TypedDict, cast, get_args
 from numba import jit, prange
 
 import joblib
@@ -10,11 +12,12 @@ import pandas as pd
 from sklearn import metrics
 from sklearn.cluster import KMeans
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, rand_score
-from sklearn.neural_network import MLPRegressor
+from sklearn.metrics import accuracy_score, average_precision_score, rand_score, roc_auc_score
+from sklearn.neural_network import MLPClassifier, MLPRegressor
+from tqdm import tqdm
 
 from features import SEGMENT_DURATION_SECONDS, flatten_dict
-from helpers import atomic_write, chunk_mean
+from helpers import atomic_write, chunk_mean, close_memmaps
 from qfm_inference import extract_and_infer_qfm_embeddings, extract_features
 from qfm_training import compute_G1
 
@@ -32,6 +35,8 @@ class Dataset(Generic[T]):
 
 N_chunks_GTZAN = (30 - SEGMENT_DURATION_SECONDS) // (SEGMENT_DURATION_SECONDS - 3) + 1  # 9 seconds clips with 3 seconds overlap
 N_chunks_EmoMusic = (45 - SEGMENT_DURATION_SECONDS) // (SEGMENT_DURATION_SECONDS - 3) + 1  # 9 seconds clips with 3 seconds overlap
+N_chunks_MTT = (29 - SEGMENT_DURATION_SECONDS) // (SEGMENT_DURATION_SECONDS - 3) + 1  # 9 seconds clips with 3 seconds overlap
+MTT_INFERENCE_BATCH_SIZE = N_chunks_MTT * 256
 
 ValidType = Literal["test", "combine"]
 def extract_gtzan(path: str = "datasets/GTZAN", sample_rate: int = 22050, y_only=False, valid: ValidType = "combine", *, version: Literal["filtered", "stratified"] = "filtered") -> Dataset[str]:
@@ -133,18 +138,299 @@ def extract_emomusic(path: str = "datasets/EmoMusic", sample_rate: int = 22050, 
 		y_test=Y["test"],
 	)
 
-MTT_TAGS = ["guitar", "classical", "slow", "techno", "strings", "drums", "electronic", "rock", "fast", "piano", "ambient", "beat", "violin", "vocal", "synth", "female", "indian", "opera", "male", "singing", "vocals", "no vocals", "harpsichord", "loud", "quiet", "flute", "woman", "male vocal", "no vocal", "pop", "soft", "sitar", "solo", "man", "classic", "choir", "voice", "new age", "dance", "male voice", "female vocal", "beats", "harp", "cello", "no voice", "weird", "country", "metal", "female voice", "choral"]
+def extract_mtt(path: str = "datasets/MTT", sample_rate: int = 22050, y_only=False, valid: ValidType = "combine", load_audio=False) -> Dataset[np.ndarray]:
+	files, audio_locations = _read_mtt_metadata(path)
 
-def extract_mtt(path: str = "datasets/MTT", sample_rate: int = 22050, y_only=False, valid: ValidType = "combine") -> Dataset[np.ndarray]:
-	# TODO: implement MTT dataset extraction
-	raise NotImplementedError("MTT dataset extraction is not implemented yet.")
+	X = {
+		"train": [],
+		"valid": [],
+		"test": [],
+	}
+
+	Y = {
+		"train": [],
+		"valid": [],
+		"test": [],
+	}
+
+	for split in ["train", "valid", "test"]:
+		if y_only:
+			for line in files[split]:
+				try:
+					if line.strip() == "":
+						continue
+					audio_id, labels_str = line.strip().split("\t")
+					labels = json.loads(labels_str)
+					audio_locations[audio_id]
+					Y[split].extend([labels] * N_chunks_MTT)
+				except Exception as e:
+					print(f"Error loading audio file {line.strip()} for {split} split: {e}")
+		else:
+			for audio_batch, label_batch in _iter_mtt_batches(
+				path, split, sample_rate, files[split], audio_locations,
+				MTT_INFERENCE_BATCH_SIZE, load_audio=load_audio
+			):
+				X[split].extend(audio_batch)
+				Y[split].extend(label_batch)
+
+	if (valid == "combine"):
+		X["train"].extend(X["valid"])
+		Y["train"].extend(Y["valid"])
+
+	return Dataset(
+		X_train=X["train"],
+		X_valid=X["valid"],
+		X_test=X["test"],
+		y_train=Y["train"],
+		y_valid=Y["valid"],
+		y_test=Y["test"],
+	)
+
+def _read_mtt_metadata(path: str) -> tuple[dict[str, list[str]], dict[str, str]]:
+	files = {}
+	for split, filename in (
+		("train", "train_gt_mtt.tsv"),
+		("valid", "val_gt_mtt.tsv"),
+		("test", "test_gt_mtt.tsv"),
+	):
+		with open(f"{path}/{filename}", "r") as f:
+			files[split] = f.readlines()
+
+	with open(f"{path}/index_mtt.tsv", "r") as f:
+		audio_locations = {
+			audio_id: audio_location
+			for line in f
+			if line.strip()
+			for audio_id, audio_location in [line.strip().split("\t")]
+		}
+
+	return files, audio_locations
+
+def _iter_mtt_batches(
+	path: str,
+	split: str,
+	sample_rate: int,
+	files: list[str],
+	audio_locations: dict[str, str],
+	batch_size: int,
+	load_audio: bool = False
+) -> Iterator[tuple[list[np.ndarray], list[np.ndarray]]]:
+	audio_batch: list[np.ndarray] = []
+	label_batch: list[np.ndarray] = []
+
+	for line in files:
+		try:
+			if line.strip() == "":
+				continue
+			audio_id, labels_str = line.strip().split("\t")
+			labels = json.loads(labels_str)
+			filepath = audio_locations[audio_id]
+			if (load_audio):
+				audio, _ = librosa.load(
+					f"{path}/MagnaTagATune/{filepath}",
+					sr=sample_rate,
+				)
+			else:
+				audio = np.zeros(0)
+			for chunk_number in range(N_chunks_MTT):
+				start = (SEGMENT_DURATION_SECONDS - 3) * chunk_number * sample_rate
+				end = start + SEGMENT_DURATION_SECONDS * sample_rate
+				audio_batch.append(audio[start:end])
+				label_batch.append(labels)
+			del audio
+			if len(audio_batch) >= batch_size:
+				yield audio_batch, label_batch
+				audio_batch = []
+				label_batch = []
+		except Exception as e:
+			print(f"Error loading audio file {line.strip()} for {split} split: {e}")
+
+	if audio_batch:
+		yield audio_batch, label_batch
 
 def extract_chunks(sample_rate, y, X, Y, audio, N_chunks):
 	for i in range(N_chunks):
 		X.append(audio[(SEGMENT_DURATION_SECONDS - 3)*i*sample_rate:((SEGMENT_DURATION_SECONDS - 3)*i+SEGMENT_DURATION_SECONDS)*sample_rate])  # 9 seconds clips with 3 seconds overlap
 		Y.append(y)
 
+def _compute_mtt_qfm_embeddings(
+	dataset_path,
+	sample_rate,
+	hop_size,
+	qfm_path,
+	clustering_method,
+	task_dataset_name,
+	valid,
+	transformation_G,
+	transformation_U,
+	feature_sets_kept,
+):
+	files, audio_locations = _read_mtt_metadata(dataset_path)
+	transformation_kwargs = {
+		"transformation_G": transformation_G,
+		"transformation_U": transformation_U,
+	}
+	if feature_sets_kept is not None:
+		transformation_kwargs["feature_sets_kept"] = feature_sets_kept
+
+	def process_split(split):
+		feature_cache_path = Path(
+			f"training/{task_dataset_name}_{split}_features.npz"
+		)
+		expected_rows = sum(bool(line.strip()) for line in files[split]) * N_chunks_MTT
+		feature_cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+		cached_labels = None
+		if feature_cache_path.is_file():
+			with np.load(feature_cache_path) as cached_features:
+				if (
+					"__sampled__" in cached_features
+					and bool(cached_features["__sampled__"])
+					and "__labels__" in cached_features
+				):
+					cached_labels = [
+						json.loads(label)
+						for label in cached_features["__labels__"].tolist()
+					]
+
+		def process_batches(temp_dir):
+			feature_maps = {}
+			labels = []
+			written_rows = 0
+			tracks_per_batch = max(1, MTT_INFERENCE_BATCH_SIZE // N_chunks_MTT)
+
+			def cache_features(batch_features):
+				nonlocal written_rows
+				batch_rows = next(iter(batch_features.values())).shape[0]
+				if not feature_maps:
+					for feature_name, feature in batch_features.items():
+						memmap_path = Path(temp_dir) / f"{feature_name}.npy"
+						feature_maps[feature_name] = np.lib.format.open_memmap(
+							memmap_path,
+							mode="w+",
+							dtype=feature.dtype,
+							shape=(expected_rows, *feature.shape[1:]),
+						)
+
+				for feature_name, feature in batch_features.items():
+					feature_maps[feature_name][written_rows:written_rows + batch_rows] = feature
+				written_rows += batch_rows
+
+			try:
+				batch_starts = range(0, len(files[split]), tracks_per_batch)
+				for start in tqdm(
+					batch_starts,
+					total=(len(files[split]) + tracks_per_batch - 1) // tracks_per_batch,
+					desc=f"MTT {split}",
+					unit="batch",
+				):
+					file_batch = files[split][start:start + tracks_per_batch]
+					for audio_batch, label_batch in _iter_mtt_batches(
+						dataset_path,
+						split,
+						sample_rate,
+						file_batch,
+						audio_locations,
+						MTT_INFERENCE_BATCH_SIZE,
+						load_audio=True
+					):
+						batch_features = extract_features(
+							audio_batch,
+							sample_rate,
+							hop_size,
+							features_path=None,
+						)
+						cache_features(batch_features)
+						labels.extend(label_batch)
+						del audio_batch, label_batch, batch_features
+
+				if not feature_maps:
+					raise RuntimeError(f"No MTT audio files could be processed in the {split} split")
+
+				def write_feature_cache(path):
+					np.savez_compressed(
+						path,
+						**{
+							feature_name: feature_map[:written_rows]
+							for feature_name, feature_map in feature_maps.items()
+						},
+						__sampled__=np.asarray(True),
+						__labels__=np.asarray(
+							[json.dumps(label) for label in labels]
+						),
+					)
+
+				atomic_write(feature_cache_path, write_feature_cache, ".tmp.npz")
+				return labels
+			finally:
+				close_memmaps(feature_maps)
+
+		if cached_labels is None:
+			with TemporaryDirectory() as temp_dir:
+				split_labels = process_batches(temp_dir)
+		else:
+			split_labels = cached_labels
+
+		embeddings = extract_and_infer_qfm_embeddings(
+			[],
+			model_path=qfm_path,
+			clustering_method=clustering_method,
+			sample_rate=sample_rate,
+			hop_size=hop_size,
+			features_path=str(feature_cache_path),
+			**transformation_kwargs,
+		)
+		return embeddings, split_labels
+
+	dataset_name = qfm_path.split("/")[-1]
+	train_embeddings, y_train = process_split("train")
+	if transformation_G is None and transformation_U is None:
+		np.save(
+			f"training/{task_dataset_name}_train_embeddings_{clustering_method}_{dataset_name}.npy",
+			train_embeddings,
+		)
+
+	if valid == "combine":
+		valid_embeddings, y_valid = process_split("valid")
+		if transformation_G is None and transformation_U is None:
+			np.save(
+				f"training/{task_dataset_name}_valid_embeddings_{clustering_method}_{dataset_name}.npy",
+				valid_embeddings,
+			)
+		train_embeddings = np.concatenate((train_embeddings, valid_embeddings), axis=0)
+		y_train.extend(y_valid)
+		test_split = "test"
+	else:
+		test_split = "valid"
+
+	test_embeddings, y_test = process_split(test_split)
+	if transformation_G is None and transformation_U is None:
+		np.save(
+			f"training/{task_dataset_name}_{test_split}_embeddings_{clustering_method}_{dataset_name}.npy",
+			test_embeddings,
+		)
+
+	return train_embeddings, test_embeddings, y_train, y_test
+
 def compute_qfm_embeddings(dataset_path: str = "datasets/GTZAN", sample_rate: int = 22050, hop_size: int = 512, qfm_path = "training/fma_small", clustering_method = "kmeans", task_dataset_name="gtzan", extraction_function=extract_gtzan, valid: ValidType = "combine", transformation_G=None, transformation_U=None, feature_sets_kept=None):
+	train_features_path = f"training/{task_dataset_name}_train_features.npz"
+	valid_features_path = f"training/{task_dataset_name}_valid_features.npz"
+	test_features_path = f"training/{task_dataset_name}_test_features.npz"
+
+	if (extraction_function is extract_mtt and ((not Path(train_features_path).exists()) or (not Path(valid_features_path).exists()) or (not Path(test_features_path).exists()))):
+		return _compute_mtt_qfm_embeddings(
+			dataset_path,
+			sample_rate,
+			hop_size,
+			qfm_path,
+			clustering_method,
+			task_dataset_name,
+			valid,
+			transformation_G,
+			transformation_U,
+			feature_sets_kept,
+		)
+
 	dataset = extraction_function(dataset_path, sample_rate, valid=valid)
 
 	X_train = dataset.X_train
@@ -157,10 +443,6 @@ def compute_qfm_embeddings(dataset_path: str = "datasets/GTZAN", sample_rate: in
 		y_test = dataset.y_test
 
 	dataset_name = qfm_path.split("/")[-1]
-
-	train_features_path = f"training/{task_dataset_name}_train_features.npz"
-	valid_features_path = f"training/{task_dataset_name}_valid_features.npz"
-	test_features_path = f"training/{task_dataset_name}_test_features.npz"
 
 	transformation_kwargs = {
 		"transformation_G": transformation_G,
@@ -214,12 +496,14 @@ def compute_g1_embeddings(dataset_path: str = "datasets/GTZAN", sample_rate: int
 
 	return g1_train, g1_test, y_train, y_test
 	
-def compute_accuracy_genre_classification(y_test, predictions, model):
+def compute_metrics_genre_classification(y_test, predictions, model):
 	classes = model.classes_
-	y_test_original = y_test[::N_chunks_GTZAN]
+	y_test_original = np.array(y_test[::N_chunks_GTZAN])
+	y_true_binary = (y_test_original[:, None] == classes).astype(int)
+
 	mean_predictions = chunk_mean(predictions, N_chunks_GTZAN)
 	predictions_original = classes[np.argmax(mean_predictions, axis=1)]
-	return accuracy_score(y_test_original, predictions_original)
+	return accuracy_score(y_test_original, predictions_original), roc_auc_score(y_true_binary, mean_predictions, average="macro", multi_class="ovr"), average_precision_score(y_true_binary, mean_predictions, average="macro")
 
 def _load_qfm_embeddings(dataset_path, sample_rate, hop_size, qfm_path, clustering_method, extraction_function, valid: ValidType = "combine", transformation_G=None, transformation_U=None, feature_sets_kept=None):
 	dataset_name = qfm_path.split("/")[-1]
@@ -330,8 +614,9 @@ def compute_metrics_emotion_recognition(y_test, predictions):
 	return arousal_r2, valence_r2
 
 def compute_metrics_music_tagging(y_test, predictions):
-	# TODO: implement music tagging metrics computation
-	raise NotImplementedError("Music tagging metrics computation is not implemented yet.")
+	y_test_original = y_test[::N_chunks_MTT]
+	mean_predictions = chunk_mean(predictions, N_chunks_MTT)
+	return roc_auc_score(y_test_original, mean_predictions, average="macro", multi_class="ovr"), average_precision_score(y_test_original, mean_predictions, average="macro")
 
 TaskType = Literal["genre_classification", "genre_clustering", "emotion_recognition", "music_tagging"]
 EmbeddingsModel = Literal["QFM", "G1"]
@@ -351,7 +636,7 @@ task_options: dict[TaskType, TaskOptions] = {
 		"task_dataset_name": "gtzan",
 		"extraction_function": extract_gtzan,
 		"model_factory": lambda y_train: (lambda: LogisticRegression(max_iter=50000)),
-		"scoring_function": compute_accuracy_genre_classification,
+		"scoring_function": compute_metrics_genre_classification,
 		"prediction_method": "predict_proba",
 	},
 	"genre_clustering": {
@@ -371,7 +656,7 @@ task_options: dict[TaskType, TaskOptions] = {
 	"music_tagging": {
 		"task_dataset_name": "MTT",
 		"extraction_function": extract_mtt,
-		"model_factory": lambda y_train: (lambda: MLPRegressor(hidden_layer_sizes=(512,))),
+		"model_factory": lambda y_train: (lambda: MLPClassifier(hidden_layer_sizes=(512,), max_iter=500)),
 		"scoring_function": lambda y_test, predictions, model: compute_metrics_music_tagging(y_test, predictions),
 		"prediction_method": "predict_proba",
 	},
@@ -461,7 +746,7 @@ def downstream_task(
 
 if __name__ == "__main__":
 	predictions, metrics, test_embeddings, model = downstream_task(
-		task_name="emotion_recognition",
+		task_name="genre_classification",
 		embeddings_model="QFM",
 		clustering_method="kmeans",
 		load_existing=False,

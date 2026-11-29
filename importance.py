@@ -14,7 +14,7 @@ from sklearn.preprocessing import FunctionTransformer
 from tqdm import tqdm
 
 from _accumulated_local_effects import accumulated_local_effects
-from downstream_tasks import compute_accuracy_genre_classification, extract_gtzan
+from downstream_tasks import compute_metrics_genre_classification, extract_gtzan
 from features import FEATURE_NAMES, _flatten_feature_by_dimension, _restore_feature_shape, flatten_dict
 from qfm_inference import extract_features, infer_qfm_embeddings
 
@@ -246,7 +246,7 @@ def importance(model, dataset, score_func, qfm_model_name, dataset_name, importa
 def importance_genre_classification(importance_method, model_name: str = "kmeans_fma_small", n_features_to_show: int = 10, n_repeats: int = 50, n_samples: int = 100):
 	model = joblib.load(f"training/genre_classification_model_{model_name}.joblib")
 	dataset = extract_gtzan(y_only=True)
-	result = importance(model, dataset, compute_accuracy_genre_classification, model_name, "gtzan", importance_method, greater_is_better=True, response_method="predict_proba", task_name="genre_classification", n_features_to_show=n_features_to_show, n_repeats=n_repeats, n_samples=n_samples)
+	result = importance(model, dataset, compute_metrics_genre_classification, model_name, "gtzan", importance_method, greater_is_better=True, response_method="predict_proba", task_name="genre_classification", n_features_to_show=n_features_to_show, n_repeats=n_repeats, n_samples=n_samples)
 	return result
 
 importance_genre_classification(importance_method="permutation")
