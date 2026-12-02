@@ -515,7 +515,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	T_tilde = build_T_tilde(theta_opt, feature_sets_kept, Ki)
 	return T_tilde
 
-def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-2):
+def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
@@ -531,7 +531,7 @@ def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scal
 	for _ in tqdm(range(n_repeats)):
 		(A_G_tilde, b_G_tilde), _ = optimization_G(features_G, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, old_T_G_tilde=(A_G_tilde, b_G_tilde), use_pseudoinverse=use_pseudoinverse, damp=damp_G)
 		T_G_tilde = lambda G, N: G @ A_G_tilde.T + np.ones((N, 1)) @ b_G_tilde.T
-		A_U_tilde, b_U_tilde = optimization_U(features_U, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, old_T_U_tilde=(A_U_tilde, b_U_tilde), damp=damp_U)
+		A_U_tilde, b_U_tilde = optimization_U(features_U, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, old_T_U_tilde=(A_U_tilde, b_U_tilde), damp=damp_U, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning)
 		T_U_tilde = lambda U, N: U @ A_U_tilde.T + np.ones((N, 1)) @ b_U_tilde.T 
 
 	return A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
@@ -601,7 +601,10 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 		cached = _cached_subset_transformations(transformations, subset_key)
 
 		if (type(model) == dict):
-			_model = model[subset_key]
+			if subset_key in model:
+				_model = model[subset_key]
+			else:
+				_model = None
 		else:
 			_model = model
 
@@ -611,9 +614,10 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 		else:
 			metric = None
 			embedding = None
-			_model = None
 
 		if metric is None:
+			if (fn is None):
+				continue
 			(metric, embedding, _model), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = fn(
 				_model, feature_sets_kept, Mi, Ki,
 				model_factory=model_factory, valid=valid, extraction_function=dataset_extraction_function, task_name=task_name, *args, **kwargs
@@ -632,6 +636,8 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 		transformations[f"{subset_key}_b_G_tilde"] = cached["b_G_tilde"] # pyright: ignore[reportOptionalSubscript]
 		transformations[f"{subset_key}_A_U_tilde"] = cached["A_U_tilde"] # pyright: ignore[reportOptionalSubscript]
 		transformations[f"{subset_key}_b_U_tilde"] = cached["b_U_tilde"] # pyright: ignore[reportOptionalSubscript]
+		if transformations_path is not None:
+			np.savez_compressed(transformations_path, **transformations)
 
 	_, baseline, baseline_embeddings, _model = downstream_task(
 		task_name=task_name,
@@ -646,8 +652,7 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 
 	importances = {}
 	losses = {}
-	for subset in subsets:
-		subset_key = "_".join(subset)
+	for subset_key in metrics:
 		if (type(metrics[subset_key]) == tuple):
 			for i in range(len(metrics[subset_key])):
 				importances[f"{subset_key}_{i}"] = (baseline[i] - metrics[subset_key][i]) / baseline[i]
@@ -655,8 +660,6 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 			importances[subset_key] = (baseline - metrics[subset_key]) / baseline
 		losses[subset_key] = (1/np.prod(baseline_embeddings.shape)) * np.linalg.norm(baseline_embeddings - embeddings[subset_key])**2
 	
-	if transformations_path is not None:
-		np.savez_compressed(transformations_path, **transformations)
 	return metrics, importances, losses, models
 
 def test_first_order_approximation(importances, max_subset_size = len(FEATURE_NAMES) - 1):
@@ -758,13 +761,13 @@ def compute_metrics_after_optimization_G(model, feature_sets_kept, Mi, Ki, T_U_t
 
 	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, b_G_tilde, T_U.T, np.zeros((T_U.shape[1]))
 
-def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_tilde=None, model_factory=None, n_samples=10, valid: ValidType = "combine", extraction_function=None, damp=1e-3, **kwargs):
+def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_tilde=None, model_factory=None, n_samples=10, valid: ValidType = "combine", extraction_function=None, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False,  **kwargs):
 	scalers, pca, flattened_features = load_model_and_features(n_samples)
 	T_G = T(feature_sets_kept, Mi)
 	if (T_G_tilde is None):
 		T_G_tilde = lambda G, N: G @ np.transpose(T_G).T
 
-	A_U_tilde, b_U_tilde = optimization_U(flattened_features, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, damp=damp)
+	A_U_tilde, b_U_tilde = optimization_U(flattened_features, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, damp=damp, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning)
 
 
 	T_U = T(feature_sets_kept, Ki)
@@ -773,14 +776,14 @@ def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_t
 
 	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), T_G.T, np.zeros((T_G.shape[1])), A_U_tilde, b_U_tilde
 
-def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki, model_factory=None, n_samples_G=1000, n_samples_U=100, n_repeats=3, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, damp_G=0, damp_U=1e-2, **kwargs):
+def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki, model_factory=None, n_samples_G=1000, n_samples_U=100, n_repeats=3, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, damp_G=0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, check_conditioning=False, **kwargs):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
 	scalers, pcas, flattened_features_G = load_model_and_features(n_samples_G)
 	scalers, pcas, flattened_features_U = load_model_and_features(n_samples_U)
 	
-	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats, use_pseudoinverse=use_pseudoinverse, damp_G=damp_G, damp_U=damp_U)
+	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats, use_pseudoinverse=use_pseudoinverse, damp_G=damp_G, damp_U=damp_U, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning)
 	T_U_tilde = build_transformation(A_U_tilde, b_U_tilde)
 	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
 
@@ -797,7 +800,7 @@ def get_all_saved_transformations(path = "training/fma_small", limit=True):
 			transformations.append(key)
 	return transformations
 
-def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=True, transformations=None):
+def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=True, transformations=None, max_subset_size=len(FEATURE_NAMES) - 1, overwrite_importances_and_losses=False, overwrite_models=False):
 	print(f"Trying all saved transformations for task {task_name}...")
 	Mi, Ki = get_Mi_Ki()
 	extraction_function = task_options[task_name]["extraction_function"]
@@ -810,11 +813,12 @@ def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=
 	models_path = f"training/fma_small/models/{task_name}_models.joblib"
 	importances_path = f"training/fma_small/transformations_importances_{task_name}.csv"
 	losses_path = f"training/fma_small/transformations_losses_{task_name}.csv"
+	all_transformations = get_all_saved_transformations(limit=limit)
 	if (transformations is None):
-		transformations = get_all_saved_transformations(limit=limit)
-	if os.path.exists(models_path):
+		transformations = all_transformations
+	if os.path.exists(models_path) and not overwrite_models:
 		models = joblib.load(models_path)
-	for file in transformations:
+	for file in all_transformations + transformations:
 		if file in models:
 			models_file = models[file]
 			if ignore_existing_models:
@@ -827,13 +831,13 @@ def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=
 						continue
 	for file in transformations:
 		if file in models:
-			if (file in importances and file in losses):
+			if (file in importances and file in losses and not overwrite_importances_and_losses):
 				continue
 			models_file = models[file]
 		else:
 			models_file = None
 		print(f"Computing importances for transformations in {file}...")
-		_, importances_file, losses_file, models_file = compute_importances_subsets(Mi, Ki, None, model=models_file, filename=file, task_name=task_name, extraction_function=dataset_extraction_function)
+		_, importances_file, losses_file, models_file = compute_importances_subsets(Mi, Ki, None, model=models_file, filename=file, task_name=task_name, extraction_function=dataset_extraction_function, max_subset_size=max_subset_size)
 		importances[file] = importances_file
 		losses[file] = losses_file
 		models[file] = models_file
@@ -904,15 +908,12 @@ def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filen
 
 if (__name__ == "__main__"):
 	model = joblib.load("training/genre_classification_model_kmeans_fma_small.joblib")
-	dataset = extract_gtzan(valid="test")
+	dataset = extract_gtzan(valid="test", y_only=True)
 	dataset_extraction_function = lambda *args, **kwargs: dataset
 	Mi, Ki = get_Mi_Ki()
-	metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_U, filename="U_no_sigmoid_samples_U=1000", extraction_function=dataset_extraction_function, model=model, n_samples_U=1000, use_pi_tilde_approx=False, force_positive_parameters=True)
-	print("metrics", metrics)
-	print("importances", importances)
 
+	metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_G_and_U, filename="G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3", extraction_function=dataset_extraction_function, model=model, n_samples_U=1000, n_samples_G=1000, use_pi_tilde_approx=True, force_positive_parameters=False)
 
-	try_transformations("genre_classification")
-	try_transformations("genre_clustering")
-	try_transformations("emotion_recognition")
-	# try_transformations("music_tagging")
+	try_transformations("genre_classification", transformations=["G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3"], overwrite_importances_and_losses=True)
+	try_transformations("genre_clustering", transformations=["G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3"], overwrite_importances_and_losses=True)
+	try_transformations("emotion_recognition", transformations=["G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3"], overwrite_importances_and_losses=True)

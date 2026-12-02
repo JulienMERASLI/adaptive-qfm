@@ -10,15 +10,15 @@ $
 # Numbers
 
 - $M$: total number of features
-  <!-- - $M'$: total number of features after PCA -->
+      <!-- - $M'$: total number of features after PCA -->
 - $s$: number of feature sets
-  <!-- - $\tilde{s}$: number of feature sets kept -->
+      <!-- - $\tilde{s}$: number of feature sets kept -->
 - $M_i$: number of features in set $i$: $M = \displaystyle\sum_{i=1}^{s} M_i$
-  <!-- - $M_i'$: number of features in set $i$ after PCA: $M' = \displaystyle\sum_{i=1}^{s} M_i'$ -->
+      <!-- - $M_i'$: number of features in set $i$ after PCA: $M' = \displaystyle\sum_{i=1}^{s} M_i'$ -->
 - $N$: number of inputs
 - $W$: number of windows per input
 - $\tilde{M}$: number of features kept: $\tilde{M} = \displaystyle\sum_{i \in J} M_i$
-  <!-- - $K$: number of clusters -->
+      <!-- - $K$: number of clusters -->
 - $K_i$: number of clusters kept after filter for feature set $i$
 - $K'$: number of clusters kept after filter: $K' = \displaystyle\sum_{i=1}^{s} K_i$
 - $\tilde{K}$: number of clusters kept after filter for feature sets kept: $\tilde{K} = \displaystyle\sum_{i \in J} K_i$
@@ -32,10 +32,10 @@ $
 - $i \in [\![1,s]\!]$: index for feature sets. can also be $total$ to refer to $QF_{total}$
 - $j \in [\![1,M]\!]$: index for features
 - $j_i \in [\![1,M_i]\!]$: index for features inside set $i$
-  <!-- - $j_i' \in [\![1,M_i']\!]$: index for features inside set $i$ after QF PCA -->
+      <!-- - $j_i' \in [\![1,M_i']\!]$: index for features inside set $i$ after QF PCA -->
 - $w \in [\![1,W]\!]$: index for windows
 - $n \in [\![1,N]\!]$: index for inputs
-  <!-- - $k \in [\![1,K]\!]$: index for clusters -->
+      <!-- - $k \in [\![1,K]\!]$: index for clusters -->
 - $k_i \in [\![1,K_i]\!]$: index for clusters of feature set $i$ after filter
 - $d_i \in [\![1,D_i]\!]$: index for dimension of WMF embedding of feature set $i$
 - $d_i' \in [\![1,D_i + 2M_i]\!]$: index for dimension of block after concatenation of QF and G1 modules of feature set $i$
@@ -267,7 +267,7 @@ where $\tilde{E}$ is computed using the approximations $\tilde{G}$ and $\tilde{U
 
 These transformations are not invertible, so we cannot use $\tilde{T}={A}^+={(A^T A)^{-1}A^T}$. In this case, using pseudoinverse is equivalent to filling the missing values with zeros: ${A}^+ = A^T(A A^T)^{-1} = A^T$.
 
-For an set of indices $J$ and a score function $S_E$ correspond to the performance metric of the model using a set $E$ of indices, we can define the importance of the remaining indices as:
+For an set of indices $J$ and a score function $S_E$ corresponding to the performance metric of the model using a set $E$ of indices, we can define the importance of the remaining indices as:
 
 $$
   I_{[\![1,s]\!] \setminus J} = \frac{S_{[\![1,s]\!]} - S_{J}}{S_{[\![1,s]\!]}}
@@ -368,7 +368,7 @@ $$
 
 $$
 
-where $O_{|J}$ is the restriction of $O$ to the feature sets in $J$, and the notation $[X]_i$ refers to the $i$-th block of rows of $X$ that correspond to the $i$-th feature set.
+where $O_{|J}$ is the restriction of $O$ to the feature sets in $J$, and the notation $[Y]_i$ refers to the $i$-th block of rows of $Y$ that correspond to the $i$-th feature set.
 
 This allows us to write:
 
@@ -433,7 +433,7 @@ This expression shows that the difference in $W$ depends on the difference in $C
 
 All these expressions show that choosing the pseudoinverse of $A_U$ (with ${b_U}_i = 0$) will give the best results for $i \in J$. Thus, the optimization must focus on the remaining coefficients that cannot be recovered from the dimensionality reduction.
 
-Let us parametrize the matrices $\tilde{A_U}$ and $\tilde{b_U}$ by $\theta_U$: $\tilde{A_U} = \mathscr{L}_A(\theta_U), \tilde{b_U} = \mathscr{L}_b(\theta_U)$. We suppose those parametrizations affine and linear respectively ($\mathscr{L}_A(0) = A_U^+ = A_U^T$). We also define the following operator:
+Let us parametrize the matrices $\tilde{A_U}$ and $\tilde{b_U}$ by $\theta_U$: $\tilde{A_U} = \mathscr{L}_A(\theta_U), \tilde{b_U} = \mathscr{L}_b(\theta_U)$. We suppose those parametrizations affine and linear respectively (most of the time we assume $\mathscr{L}_A(0) = A_U^+ = A_U^T$). We also define the following operator:
 
 $$
 \begin{array}{r@{\;}|l}
@@ -501,28 +501,28 @@ $$
   d\tilde{W_i} = (V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1} V_i^T\left(d\tilde{C_i}(\tilde{p_i} - V_i \tilde{W_i}) + \tilde{C_i}d\tilde{p_i}\right)
 $$
 
-For a conformable matrix $X$, we can write:
+For a conformable matrix $X_i$, we can write:
 
 $$
   \begin{align*}
-    \dproduct{X}{d\tilde{W_i}} &= \dproduct{X}{(V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1} V_i^T\left(d\tilde{C_i}(\tilde{p_i} - V_i \tilde{W_i}) +\tilde{C_i}d\tilde{p_i}\right)}\\
-    &= \dproduct{X'}{d\tilde{C_i}} + \dproduct{X''}{d\tilde{p_i}}
+    \dproduct{X_i}{d\tilde{W_i}} &= \dproduct{X_i}{(V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1} V_i^T\left(d\tilde{C_i}(\tilde{p_i} - V_i \tilde{W_i}) +\tilde{C_i}d\tilde{p_i}\right)}\\
+    &= \dproduct{X_i'}{d\tilde{C_i}} + \dproduct{X_i''}{d\tilde{p_i}}
   \end{align*}
 $$
 
 with
 
 $$
-X' = V_i(V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1}X(\tilde{p_i} - V_i \tilde{W_i})^T \\
-X'' = \tilde{C_i}^T V_i (V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1} X
+X_i' = V_i(V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1}X_i(\tilde{p_i} - V_i \tilde{W_i})^T \\
+X_i'' = \tilde{C_i}^T V_i (V_i^T \tilde{C_i} V_i + \lambda I_{D_i})^{-1} X_i
 $$
 
 Then,
 
 $$
 \begin{align*}
-    \dproduct{X'}{d\tilde{C_i}} &= \dproduct{X'}{\diag({d\tilde{O_i}})} \\
-    &= \dproduct{\diag^*(X')}{d\tilde{O_i}}
+    \dproduct{X_i'}{d\tilde{C_i}} &= \dproduct{X_i'}{\diag({d\tilde{O_i}})} \\
+    &= \dproduct{\diag^*(X_i')}{d\tilde{O_i}}
   \end{align*}
 $$
 
@@ -538,19 +538,19 @@ $$
 We can write
 
 $$
-  d\tilde{O_i} = \mathscr{l}_i(\alpha \left((\mathscr{L}_A(d\theta_U) - A_U^T\right) A_U U + \mathscr{L}_b(d\theta_U)))
+  d\tilde{O_i} = \mathscr{l}_i(\alpha \left((\mathscr{L}_A(d\theta_U) - \mathscr{L}_A(0)\right) A_U U + \mathscr{L}_b(d\theta_U)))
 $$
 
 And
 
 $$
 \begin{align*}
-    \dproduct{X'}{d\tilde{C_i}} &= \dproduct{\mathscr{l}_i^*(\diag^*(X'))}{\alpha (\left((\mathscr{L}_A(d\theta_U) - A_U^T\right)A_U U + \mathscr{L}_b(d\theta_U))} \\
-    &= \dproduct{\mathscr{L}_A^*\left(\alpha \left(\mathscr{l}_i^*(\diag^*(X'))\right) U^T A_U^T \right) \\ + \mathscr{L}_b^*\left(\alpha \left(\mathscr{l}_i^*(\diag^*(X'))\right) \right)}{d\theta_U}
+    \dproduct{X_i'}{d\tilde{C_i}} &= \dproduct{\mathscr{l}_i^*(\diag^*(X_i'))}{\alpha (\left((\mathscr{L}_A(d\theta_U) - \mathscr{L}_A(0)\right)A_U U + \mathscr{L}_b(d\theta_U))} \\
+    &= \dproduct{\mathscr{L}_A^*\left(\alpha \left(\mathscr{l}_i^*(\diag^*(X_i'))\right) U^T A_U^T \right) \\ + \mathscr{L}_b^*\left(\alpha \left(\mathscr{l}_i^*(\diag^*(X_i'))\right) \right)}{d\theta_U}
   \end{align*}
 $$
 
-where $\mathscr{L}_A^* = \left(\mathscr{L}_A - A_U^T\right)^*$.
+where $\mathscr{L}_A^* = \left(\mathscr{L}_A - \mathscr{L}_A(0)\right)^*$.
 
 For $d\tilde{p_i}$, we will approximate it with a logistic function:
 
@@ -564,14 +564,14 @@ Then, as $\sigma_k'(x) = k \sigma_k(x) (1- \sigma_k(x))$, we denote $\sigma_k'(\
 $$
 \begin{align*}
   d\tilde{p_i} &= \sigma_k' (\tilde{U_i}) d\tilde{U_i} \\
-  &= \sigma_k' (\tilde{U_i})\mathscr{l}_i\left((\mathscr{L}_A(d\theta_U) - A_U^T)A_U U + \mathscr{L}_b(d\theta_U)\right)
+  &= \sigma_k' (\tilde{U_i})\mathscr{l}_i\left((\mathscr{L}_A(d\theta_U) - \mathscr{L}_A(0))A_U U + \mathscr{L}_b(d\theta_U)\right)
 \end{align*}
 $$
 
 So
 
 $$
-  \dproduct{X''}{d\tilde{p_i}} = \dproduct{\mathscr{L}_A^*\left(\mathscr{l}_i^*\left(\sigma_k'(\tilde{U_i})X''\right) U^T A_U^T \right) \\ + \mathscr{L}_b^*\left(\mathscr{l}_i^*\left(\sigma_k'(\tilde{U_i})X''\right) \right)}{d\theta_U}
+  \dproduct{X_i''}{d\tilde{p_i}} = \dproduct{\mathscr{L}_A^*\left(\mathscr{l}_i^*\left(\sigma_k'(\tilde{U_i})X_i''\right) U^T A_U^T \right) \\ + \mathscr{L}_b^*\left(\mathscr{l}_i^*\left(\sigma_k'(\tilde{U_i})X_i''\right) \right)}{d\theta_U}
 $$
 
 These expressions allows us to compute the gradient of $L$.
