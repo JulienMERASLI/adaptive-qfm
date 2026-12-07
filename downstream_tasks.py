@@ -460,7 +460,6 @@ def compute_qfm_embeddings(dataset_path: str = "datasets/GTZAN", sample_rate: in
 		if transformation_G is None and transformation_U is None:
 			np.save(f"training/{task_dataset_name}_valid_embeddings_{clustering_method}_{dataset_name}.npy", valid_embeddings)
 		train_embeddings = np.concatenate((train_embeddings, valid_embeddings), axis=0)
-		y_train = y_train + dataset.y_valid
 
 	test_embeddings = extract_and_infer_qfm_embeddings(X_test, model_path=qfm_path, clustering_method=clustering_method, sample_rate=sample_rate, hop_size=hop_size, features_path=test_features_path if valid == "combine" else valid_features_path, **transformation_kwargs)
 	test_split_name = "test" if valid == "combine" else "valid"
@@ -541,7 +540,6 @@ def _load_qfm_embeddings(dataset_path, sample_rate, hop_size, qfm_path, clusteri
 		if valid == "combine":
 			valid_embeddings = np.load(valid_path)
 			train_embeddings = np.concatenate((train_embeddings, valid_embeddings), axis=0)
-			y_train = y_train
 
 	return train_embeddings, test_embeddings, y_train, y_test, dataset_name
 

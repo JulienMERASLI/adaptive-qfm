@@ -76,6 +76,9 @@ def infer_qfm_embeddings(features: dict[str, np.ndarray], model_path="training/f
 	if (to_return == "unigram"):
 		return unigrams # pyright: ignore[reportReturnType]
 
+	if (clustering_method == "gmm"):
+		for feature_name in unigrams:
+				unigrams[feature_name] = sparse.csr_matrix(unigrams[feature_name])
 	if (transformation_U is not None):
 		unigrams = transform(unigrams, transformation_U, feature_sets_kept, sparse_format=True)
 
@@ -87,6 +90,8 @@ def infer_qfm_embeddings(features: dict[str, np.ndarray], model_path="training/f
 	return postprocessing(postprocessing_scalers, postprocessing_pca, g1, wmf_embeddings) # pyright: ignore[reportPossiblyUnboundVariable]
 
 def compute_wmf(unigrams, model_path="training/fma_small"):
+	for feature_name in unigrams:
+		unigrams[feature_name] = sparse.csr_matrix(unigrams[feature_name])
 	qf_total = cast(
 		sparse.csr_matrix,
 		sparse.hstack(list(unigrams.values())),

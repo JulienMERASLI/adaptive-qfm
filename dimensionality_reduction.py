@@ -139,7 +139,7 @@ def get_N_params(feature_sets_kept, feature_sets_length):
 	Ktilde = sum([feature_sets_length[feature_name] for feature_name in feature_sets_kept if feature_sets_kept[feature_name]])
 	return Ktilde * (Kprime - Ktilde), Kprime - Ktilde # blocks for i,j in J are identity for A, and 0 for b.
 
-def compute_metrics_pseudoinverse(model, feature_sets_kept, Mi, Ki, model_factory = None, valid: ValidType = "combine", extraction_function=None, **kwargs):
+def compute_metrics_pseudoinverse(model, feature_sets_kept, Mi, Ki, model_factory = None, valid: ValidType = "combine", extraction_function=None, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
 	A_G = T(feature_sets_kept, Mi)
 	A_G_tilde = np.transpose(A_G)
 	transformation_G = build_transformation(A_G_tilde)
@@ -148,7 +148,7 @@ def compute_metrics_pseudoinverse(model, feature_sets_kept, Mi, Ki, model_factor
 	A_U_tilde = np.transpose(A_U)
 	transformation_U = build_transformation(A_U_tilde)
 
-	return test_transformations(A_U, A_G, transformation_U, transformation_G, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, np.zeros((A_G.shape[1])), A_U_tilde, np.zeros((A_U.shape[1]))
+	return test_transformations(A_U, A_G, transformation_U, transformation_G, model, model_factory, valid=valid, extraction_function=extraction_function, qfm_path=qfm_path, clustering_method=clustering_method, **kwargs), A_G_tilde, np.zeros((A_G.shape[1])), A_U_tilde, np.zeros((A_U.shape[1]))
 
 @jit()
 def matvec_matrix_operations(A, b, A0, b0, A1, B1, A2, B2, use_pseudoinverse):
@@ -241,12 +241,12 @@ def solve_matrix_least_squares(A1, B1, A2, B2, Y, feature_sets_kept, feature_set
 
 	return X1, X2, result
 
-def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, pca, old_T_G_tilde=None, use_pseudoinverse=True, damp: float = 0):
+def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, pca, old_T_G_tilde=None, use_pseudoinverse=True, damp: float = 0, qfm_path="training/fma_small", clustering_method="kmeans"):
 	if (len([feature_name for feature_name in feature_sets_kept if feature_sets_kept[feature_name]]) == len(feature_sets_kept)):
 		M = sum(Mi.values())
 		return np.eye(M), np.zeros((M, 1))
 
-	G = infer_qfm_embeddings(features, to_return="G1", feature_sets_kept=feature_sets_kept)	
+	G = infer_qfm_embeddings(features, to_return="G1", feature_sets_kept=feature_sets_kept, model_path=qfm_path, clustering_method=clustering_method)	
 	
 	T_G = T(feature_sets_kept, Mi)
 
@@ -255,11 +255,11 @@ def optimization_G(features, feature_sets_kept, Mi, transformation_U, scalers, p
 
 	all_feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
 
-	U = infer_qfm_embeddings(features, to_return="unigram", feature_sets_kept=feature_sets_kept)
+	U = infer_qfm_embeddings(features, to_return="unigram", feature_sets_kept=feature_sets_kept, model_path=qfm_path, clustering_method=clustering_method)
 	U_tilde = transform(U, lambda X: transformation_U(X, N), all_feature_sets, sparse_format=True) if transformation_U is not None else U
 
-	W = compute_wmf(U)
-	W_tilde = compute_wmf(U_tilde)
+	W = compute_wmf(U, model_path=qfm_path)
+	W_tilde = compute_wmf(U_tilde, model_path=qfm_path)
 	deltaW = compute_delta(W, W_tilde)
 
 	G_kept = transform(G, lambda X: build_transformation(T_G)(X, N), feature_sets_kept, G1=True)
@@ -374,14 +374,14 @@ def compute_feature_gradient(Ui_tilde, Wi_tilde, Vi, X, alpha, lambda_,
 	gradient_b = q_total.sum(axis=0)
 	return gradient_A, gradient_b, to_inverse
 
-def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, pca, old_T_U_tilde=None, k_sigmoid=5, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False):
+def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, pca, old_T_U_tilde=None, k_sigmoid=5, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False, qfm_path="training/fma_small", clustering_method="kmeans"):
 	N_params_A, N_params_b = get_N_params(feature_sets_kept, Ki)
 	if (N_params_A + N_params_b == 0):
 		return build_T_tilde([], feature_sets_kept, Ki)
 	
 
-	U = cast(dict, infer_qfm_embeddings(features, to_return="unigram", feature_sets_kept=feature_sets_kept))	
-	W = compute_wmf(U)
+	U = cast(dict, infer_qfm_embeddings(features, to_return="unigram", feature_sets_kept=feature_sets_kept, model_path=qfm_path, clustering_method=clustering_method))	
+	W = compute_wmf(U, model_path=qfm_path)
 	
 	T_U = T(feature_sets_kept, Ki)
 
@@ -389,7 +389,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 
 	all_feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
 
-	G = infer_qfm_embeddings(features, to_return="G1", feature_sets_kept=feature_sets_kept)
+	G = infer_qfm_embeddings(features, to_return="G1", feature_sets_kept=feature_sets_kept, model_path=qfm_path, clustering_method=clustering_method)
 	G_tilde = transform(G, lambda X: transformation_G(X, N), all_feature_sets, G1=True) if transformation_G is not None else G
 
 	U_kept = transform(U, lambda X: build_transformation(T_U)(X, N), feature_sets_kept, sparse_format=True)
@@ -410,10 +410,10 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	IQR_inverse = np.linalg.inv(np.diag(np.concatenate([scalers[feature_name].scale_ for feature_name in FEATURE_NAMES] + [scalers["qf_total"].scale_])))
 
 	wmf_models = {
-		feature_name: joblib.load(f"training/fma_small/wmf_{feature_name}.joblib")
+		feature_name: joblib.load(f"{qfm_path}/wmf_{feature_name}.joblib")
 		for feature_name in FEATURE_NAMES
 	}
-	wmf_models["qf_total"] = joblib.load(f"training/fma_small/qf_total.joblib")
+	wmf_models["qf_total"] = joblib.load(f"{qfm_path}/qf_total.joblib")
 	V = {feature_name: wmf_models[feature_name].item_factors for feature_name in wmf_models}
 
 	R = pca.components_.T
@@ -439,7 +439,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 		A_U_tilde, b_U_tilde = build_T_tilde(T_U_tilde_parameters, feature_sets_kept, Ki)
 		U_tilde = transform(U_kept, lambda X: build_transformation(A_U_tilde, b_U_tilde)(X, N), all_feature_sets, sparse_format=True, dimensions={key: U[key].shape[1] for key in U})
 		flattened_U_tilde = cast(scipy.sparse.csr_matrix, flatten_dict(U_tilde, sparse=True))
-		W_tilde = compute_wmf(U_tilde)
+		W_tilde = compute_wmf(U_tilde, model_path=qfm_path)
 
 		E_tilde = postprocessing(scalers, pca, G_tilde, W_tilde)
 		deltaE = E_tilde - E
@@ -515,7 +515,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	T_tilde = build_T_tilde(theta_opt, feature_sets_kept, Ki)
 	return T_tilde
 
-def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False):
+def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False, qfm_path="training/fma_small", clustering_method="kmeans"):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
@@ -529,19 +529,19 @@ def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scal
 	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
 
 	for _ in tqdm(range(n_repeats)):
-		(A_G_tilde, b_G_tilde), _ = optimization_G(features_G, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, old_T_G_tilde=(A_G_tilde, b_G_tilde), use_pseudoinverse=use_pseudoinverse, damp=damp_G)
+		(A_G_tilde, b_G_tilde), _ = optimization_G(features_G, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, old_T_G_tilde=(A_G_tilde, b_G_tilde), use_pseudoinverse=use_pseudoinverse, damp=damp_G, qfm_path=qfm_path, clustering_method=clustering_method)
 		T_G_tilde = lambda G, N: G @ A_G_tilde.T + np.ones((N, 1)) @ b_G_tilde.T
-		A_U_tilde, b_U_tilde = optimization_U(features_U, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, old_T_U_tilde=(A_U_tilde, b_U_tilde), damp=damp_U, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning)
+		A_U_tilde, b_U_tilde = optimization_U(features_U, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, old_T_U_tilde=(A_U_tilde, b_U_tilde), damp=damp_U, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning, qfm_path=qfm_path, clustering_method=clustering_method)
 		T_U_tilde = lambda U, N: U @ A_U_tilde.T + np.ones((N, 1)) @ b_U_tilde.T 
 
 	return A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
 
-def get_Mi_Ki(model_path = "training/fma_small", clustering_method = "kmeans"):
-	unigram_archive_path = f"{model_path}/{clustering_method}_unigrams.npz"
+def get_Mi_Ki(qfm_path = "training/fma_small", clustering_method = "kmeans"):
+	unigram_archive_path = f"{qfm_path}/{clustering_method}_unigrams.npz"
 	example_audio = np.random.rand(22050 * 9)
 	example_features = FeatureExtractor(example_audio)
 	Mi = {feature_name: 2*len(getattr(example_features, feature_name)) for feature_name in FEATURE_NAMES}
-	unigram_archive = _read_unigram_archive(Path(unigram_archive_path), "kmeans")[1]
+	unigram_archive = _read_unigram_archive(Path(unigram_archive_path), clustering_method)[1]
 	Ki = {feature_name: len(unigram_archive[feature_name]) for feature_name in FEATURE_NAMES}
 
 	return Mi, Ki
@@ -575,7 +575,7 @@ def _cached_subset_transformations(archive, subset_key):
 		"b_U_tilde": archive[b_U_key] if b_U_key in archive else None,
 	}
 
-def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, max_subset_size = len(FEATURE_NAMES) - 1, filename=None, overwrite=False, valid: ValidType = "combine", extraction_function=extract_gtzan, task_name: TaskType = "genre_classification", *args, **kwargs):
+def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, max_subset_size = len(FEATURE_NAMES) - 1, filename=None, overwrite=False, valid: ValidType = "combine", extraction_function=extract_gtzan, task_name: TaskType = "genre_classification", qfm_path="training/fma_small", clustering_method="kmeans", *args, **kwargs):
 	feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
 	metrics = {}
 	embeddings = {}
@@ -587,7 +587,7 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 	dataset_extraction_function = lambda *args, **kwargs: dataset
 
 	transformations = {}
-	transformations_path = f"training/fma_small/transformations_{filename}.npz" if filename is not None else None
+	transformations_path = f"{qfm_path}/transformations_{filename}.npz" if filename is not None else None
 	if transformations_path is not None and not overwrite and Path(transformations_path).is_file():
 		with np.load(transformations_path) as archive:
 			transformations = {key: archive[key].copy() for key in archive.files}
@@ -610,7 +610,7 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 
 		if cached is not None:
 			metric, embedding, _model = _metrics_from_cached_transformations(
-				_model, feature_sets_kept, Mi, Ki, model_factory, cached, valid=valid, extraction_function=dataset_extraction_function, task_name=task_name)
+				_model, feature_sets_kept, Mi, Ki, model_factory, cached, valid=valid, extraction_function=dataset_extraction_function, task_name=task_name, qfm_path=qfm_path, clustering_method=clustering_method)
 		else:
 			metric = None
 			embedding = None
@@ -620,7 +620,7 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 				continue
 			(metric, embedding, _model), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = fn(
 				_model, feature_sets_kept, Mi, Ki,
-				model_factory=model_factory, valid=valid, extraction_function=dataset_extraction_function, task_name=task_name, *args, **kwargs
+				model_factory=model_factory, valid=valid, extraction_function=dataset_extraction_function, task_name=task_name, qfm_path=qfm_path, clustering_method=clustering_method, *args, **kwargs
 			)
 			cached = {
 				"A_G_tilde": A_G_tilde,
@@ -644,6 +644,8 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 		embeddings_model="QFM",
 		extraction_function=dataset_extraction_function,
 		model_factory=model_factory,
+		qfm_path=qfm_path,
+		clustering_method=clustering_method,
 		load_existing=True,
 		valid=valid,
 		train=False,
@@ -695,10 +697,10 @@ def test_first_order_approximation(importances, max_subset_size = len(FEATURE_NA
 
 
 
-def load_model_and_features(n_samples = None):
-	scalers = joblib.load(f"training/fma_small/postprocessing_scalers.joblib")
-	pca = joblib.load(f"training/fma_small/postprocessing_pca.joblib")
-	with np.load("training/fma_small/sampled_features.npz") as cached_features:
+def load_model_and_features(n_samples = None, qfm_path="training/fma_small"):
+	scalers = joblib.load(f"{qfm_path}/postprocessing_scalers.joblib")
+	pca = joblib.load(f"{qfm_path}/postprocessing_pca.joblib")
+	with np.load(f"{qfm_path}/sampled_features.npz") as cached_features:
 		rng = np.random.default_rng(42)
 		N = len(list(cached_features.values())[0])
 		indices = rng.choice(N, size=n_samples, replace=False) if n_samples != None and n_samples < N else np.arange(N)
@@ -744,50 +746,50 @@ def test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model=None, model_facto
 	return score, embeddings, model
 
 
-def compute_metrics_after_optimization_G(model, feature_sets_kept, Mi, Ki, T_U_tilde=None, model_factory=None, n_samples=None, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, lsmr_filename=None, damp=0, **kwargs):
-	scalers, pca, flattened_features = load_model_and_features(n_samples)
+def compute_metrics_after_optimization_G(model, feature_sets_kept, Mi, Ki, T_U_tilde=None, model_factory=None, n_samples_G=None, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, lsmr_filename=None, damp=0, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
+	scalers, pca, flattened_features = load_model_and_features(n_samples_G, qfm_path=qfm_path)
 	T_U = T(feature_sets_kept, Ki)
 	if (T_U_tilde is None):
 		T_U_tilde = lambda U, N: U @ np.transpose(T_U).T
 
-	(A_G_tilde, b_G_tilde), lsmr_result = optimization_G(flattened_features, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, use_pseudoinverse=use_pseudoinverse, damp=damp)
+	(A_G_tilde, b_G_tilde), lsmr_result = optimization_G(flattened_features, feature_sets_kept, Mi, lambda U, N: T_U_tilde(U @ T_U.T, N), scalers, pca, use_pseudoinverse=use_pseudoinverse, damp=damp, qfm_path=qfm_path, clustering_method=clustering_method)
 
 	if (lsmr_filename is not None):
-		joblib.dump(lsmr_result, f"training/fma_small/lsmr_results_{lsmr_filename}.joblib")
+		joblib.dump(lsmr_result, f"{qfm_path}/lsmr_results_{lsmr_filename}.joblib")
 
 	T_G = T(feature_sets_kept, Mi)
 
 	T_G_tilde = lambda U, N: U @ A_G_tilde.T + np.ones((N, 1)) @ b_G_tilde.T
 
-	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, b_G_tilde, T_U.T, np.zeros((T_U.shape[1]))
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, qfm_path=qfm_path, clustering_method=clustering_method, **kwargs), A_G_tilde, b_G_tilde, T_U.T, np.zeros((T_U.shape[1]))
 
-def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_tilde=None, model_factory=None, n_samples=10, valid: ValidType = "combine", extraction_function=None, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False,  **kwargs):
-	scalers, pca, flattened_features = load_model_and_features(n_samples)
+def compute_metrics_after_optimization_U(model, feature_sets_kept, Mi, Ki, T_G_tilde=None, model_factory=None, n_samples_U=10, valid: ValidType = "combine", extraction_function=None, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
+	scalers, pca, flattened_features = load_model_and_features(n_samples_U, qfm_path=qfm_path)
 	T_G = T(feature_sets_kept, Mi)
 	if (T_G_tilde is None):
 		T_G_tilde = lambda G, N: G @ np.transpose(T_G).T
 
-	A_U_tilde, b_U_tilde = optimization_U(flattened_features, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, damp=damp, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning)
+	A_U_tilde, b_U_tilde = optimization_U(flattened_features, feature_sets_kept, Ki, lambda G, N: T_G_tilde(G @ T_G.T, N), scalers, pca, damp=damp, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning, qfm_path=qfm_path, clustering_method=clustering_method)
 
 
 	T_U = T(feature_sets_kept, Ki)
 
 	T_U_tilde = lambda U, N: U @ A_U_tilde.T + np.ones((N, 1)) @ b_U_tilde.T
 
-	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), T_G.T, np.zeros((T_G.shape[1])), A_U_tilde, b_U_tilde
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, qfm_path=qfm_path, clustering_method=clustering_method, **kwargs), T_G.T, np.zeros((T_G.shape[1])), A_U_tilde, b_U_tilde
 
-def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki, model_factory=None, n_samples_G=1000, n_samples_U=100, n_repeats=3, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, damp_G=0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, check_conditioning=False, **kwargs):
+def compute_metrics_after_optimization_G_and_U(model, feature_sets_kept, Mi, Ki, model_factory=None, n_samples_G=1000, n_samples_U=100, n_repeats=3, valid: ValidType = "combine", extraction_function=None, use_pseudoinverse=True, damp_G=0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, check_conditioning=False, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
-	scalers, pcas, flattened_features_G = load_model_and_features(n_samples_G)
-	scalers, pcas, flattened_features_U = load_model_and_features(n_samples_U)
+	scalers, pcas, flattened_features_G = load_model_and_features(n_samples_G, qfm_path=qfm_path)
+	scalers, pcas, flattened_features_U = load_model_and_features(n_samples_U, qfm_path=qfm_path)
 	
-	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats, use_pseudoinverse=use_pseudoinverse, damp_G=damp_G, damp_U=damp_U, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning)
+	A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde = optimization_G_and_U(flattened_features_G, flattened_features_U, feature_sets_kept, Mi, Ki, scalers, pcas, n_repeats=n_repeats, use_pseudoinverse=use_pseudoinverse, damp_G=damp_G, damp_U=damp_U, use_pi_tilde_approx=use_pi_tilde_approx, force_positive_parameters=force_positive_parameters, check_conditioning=check_conditioning, qfm_path=qfm_path, clustering_method=clustering_method)
 	T_U_tilde = build_transformation(A_U_tilde, b_U_tilde)
 	T_G_tilde = build_transformation(A_G_tilde, b_G_tilde)
 
-	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, **kwargs), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
+	return test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model, model_factory, valid=valid, extraction_function=extraction_function, qfm_path=qfm_path, clustering_mathod=clustering_method, **kwargs), A_G_tilde, b_G_tilde, A_U_tilde, b_U_tilde
 
 def get_all_saved_transformations(path = "training/fma_small", limit=True):
 	transformations = []
@@ -800,19 +802,19 @@ def get_all_saved_transformations(path = "training/fma_small", limit=True):
 			transformations.append(key)
 	return transformations
 
-def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=True, transformations=None, max_subset_size=len(FEATURE_NAMES) - 1, overwrite_importances_and_losses=False, overwrite_models=False):
+def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=True, transformations=None, max_subset_size=len(FEATURE_NAMES) - 1, overwrite_importances_and_losses=False, overwrite_models=False, qfm_path="training/fma_small", clustering_method="kmeans", valid: ValidType = "combine"):
 	print(f"Trying all saved transformations for task {task_name}...")
-	Mi, Ki = get_Mi_Ki()
+	Mi, Ki = get_Mi_Ki(qfm_path=qfm_path, clustering_method=clustering_method)
 	extraction_function = task_options[task_name]["extraction_function"]
 	importances = {}
 	losses = {}
 	models = {}
-	dataset = extraction_function(valid="test")
+	dataset = extraction_function(valid=valid)
 	dataset_extraction_function = lambda *args, **kwargs: dataset
 
-	models_path = f"training/fma_small/models/{task_name}_models.joblib"
-	importances_path = f"training/fma_small/transformations_importances_{task_name}.csv"
-	losses_path = f"training/fma_small/transformations_losses_{task_name}.csv"
+	models_path = f"{qfm_path}/models/{task_name}_models.joblib"
+	importances_path = f"{qfm_path}/transformations_importances_{task_name}.csv"
+	losses_path = f"{qfm_path}/transformations_losses_{task_name}.csv"
 	all_transformations = get_all_saved_transformations(limit=limit)
 	if (transformations is None):
 		transformations = all_transformations
@@ -837,7 +839,7 @@ def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=
 		else:
 			models_file = None
 		print(f"Computing importances for transformations in {file}...")
-		_, importances_file, losses_file, models_file = compute_importances_subsets(Mi, Ki, None, model=models_file, filename=file, task_name=task_name, extraction_function=dataset_extraction_function, max_subset_size=max_subset_size)
+		_, importances_file, losses_file, models_file = compute_importances_subsets(Mi, Ki, None, model=models_file, filename=file, task_name=task_name, extraction_function=dataset_extraction_function, max_subset_size=max_subset_size, qfm_path=qfm_path, clustering_method=clustering_method)
 		importances[file] = importances_file
 		losses[file] = losses_file
 		models[file] = models_file
@@ -848,12 +850,12 @@ def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=
 		dataframe_losses.to_csv(losses_path)
 		joblib.dump(models, models_path)
 
-def try_damp_optimization(task_name: TaskType, to_optimize: Literal["G", "U"], min=-6, max=3, **kwargs):
+def try_damp_optimization(task_name: TaskType, to_optimize: Literal["G", "U"], min=-6, max=3, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
 	if (to_optimize == "G"):
 		fn = compute_metrics_after_optimization_G
 	else:
 		fn = compute_metrics_after_optimization_U
-	Mi, Ki = get_Mi_Ki()
+	Mi, Ki = get_Mi_Ki(qfm_path=qfm_path, clustering_method=clustering_method)
 	extraction_function = task_options[task_name]["extraction_function"]
 	importances = {}
 	losses = {}
@@ -862,32 +864,32 @@ def try_damp_optimization(task_name: TaskType, to_optimize: Literal["G", "U"], m
 	dataset_extraction_function = lambda *args, **kwargs: dataset
 
 
-	models_path = f"training/fma_small/models/{task_name}_models_damp_{to_optimize}.joblib"
+	models_path = f"{qfm_path}/models/{task_name}_models_damp_{to_optimize}.joblib"
 
 	r = range(min, max+1)
 	for i in tqdm(r):
 		key = f"{to_optimize}_samples={kwargs["n_samples"]}_damp=10^{i}"
-		metrics_i, importances_i, losses_i, models_i = compute_importances_subsets(Mi, Ki, fn, filename=f"{key}!", extraction_function=dataset_extraction_function, model=None, lsmr_filename=key, damp=10**i, **kwargs)
+		metrics_i, importances_i, losses_i, models_i = compute_importances_subsets(Mi, Ki, fn, filename=f"{key}!", extraction_function=dataset_extraction_function, model=None, lsmr_filename=key, damp=10**i, qfm_path=qfm_path, clustering_method=clustering_method, **kwargs)
 		importances[key] = importances_i
 		losses[key] = losses_i
 		models[key] = models_i
 		dataframe_importances = pd.DataFrame(importances)
-		dataframe_importances.to_csv(f"training/fma_small/transformations_importances_{task_name}_damp_{to_optimize}.csv")
+		dataframe_importances.to_csv(f"{qfm_path}/transformations_importances_{task_name}_damp_{to_optimize}.csv")
 		dataframe_losses = pd.DataFrame(losses)
-		dataframe_losses.to_csv(f"training/fma_small/transformations_losses_{task_name}_damp_{to_optimize}.csv")
+		dataframe_losses.to_csv(f"{qfm_path}/transformations_losses_{task_name}_damp_{to_optimize}.csv")
 		joblib.dump(models, models_path)
 
 	if (to_optimize == "G"):
 		lsmr_results = {}
 		for i in r:
-			lsmr_results[f"damp=10^{i}"] = joblib.load(f"training/fma_small/lsmr_results_{to_optimize}_samples=1000_damp=10^{i}.joblib")
-		joblib.dump(lsmr_results, f"training/fma_small/lsmr_results_{to_optimize}_samples=1000_damp.joblib")
+			lsmr_results[f"damp=10^{i}"] = joblib.load(f"{qfm_path}/lsmr_results_{to_optimize}_samples=1000_damp=10^{i}.joblib")
+		joblib.dump(lsmr_results, f"{qfm_path}/lsmr_results_{to_optimize}_samples=1000_damp.joblib")
 		for i in r:
-			os.remove(f"training/fma_small/lsmr_results_{to_optimize}_samples=1000_damp=10^{i}.joblib")
+			os.remove(f"{qfm_path}/lsmr_results_{to_optimize}_samples=1000_damp=10^{i}.joblib")
 
-def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filename):
-	importances_path = f"training/fma_small/transformations_importances_{task_name}.csv"
-	losses_path = f"training/fma_small/transformations_losses_{task_name}.csv"
+def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filename, qfm_path="training/fma_small"):
+	importances_path = f"{qfm_path}/transformations_importances_{task_name}.csv"
+	losses_path = f"{qfm_path}/transformations_losses_{task_name}.csv"
 	if os.path.exists(importances_path) and os.path.exists(losses_path):
 		dataframe_importances = pd.read_csv(importances_path, index_col=0)
 		dataframe_losses = pd.read_csv(losses_path, index_col=0)
@@ -901,19 +903,56 @@ def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filen
 	combined_dataframe_importances = pd.concat([dataframe_importances, new_dataframe_importances], axis=1)
 	combined_dataframe_losses = pd.concat([dataframe_losses, new_dataframe_losses], axis=1)
 
-	combined_dataframe_importances.to_csv(f"training/fma_small/transformations_importances_{task_name}.csv")
-	combined_dataframe_losses.to_csv(f"training/fma_small/transformations_losses_{task_name}.csv")	
+	combined_dataframe_importances.to_csv(f"{qfm_path}/transformations_importances_{task_name}.csv")
+	combined_dataframe_losses.to_csv(f"{qfm_path}/transformations_losses_{task_name}.csv")	
 
 
 
 if (__name__ == "__main__"):
-	model = joblib.load("training/genre_classification_model_kmeans_fma_small.joblib")
-	dataset = extract_gtzan(valid="test", y_only=True)
-	dataset_extraction_function = lambda *args, **kwargs: dataset
-	Mi, Ki = get_Mi_Ki()
+	def try_all(qfm_path, clustering_method, started=False):
+		dataset = extract_gtzan(valid="combine", y_only=True)
+		dataset_extraction_function = lambda *args, **kwargs: dataset
+		Mi, Ki = get_Mi_Ki(qfm_path=qfm_path, clustering_method=clustering_method)
+		if (not started):
+			predictions, metrics, test_embeddings, model = downstream_task(
+				task_name="genre_classification",
+				embeddings_model="QFM",
+				clustering_method=clustering_method,
+				qfm_path=qfm_path,
+				load_existing=False,
+				valid="combine",
+			)
+			print(f"Metrics for genre classification: {metrics}")
+			predictions, metrics, test_embeddings, model = downstream_task(
+				task_name="genre_clustering",
+				embeddings_model="QFM",
+				clustering_method=clustering_method,
+				qfm_path=qfm_path,
+				load_existing=False,
+				valid="combine",
+			)
+			print(f"Metrics for genre clustering: {metrics}")
+			predictions, metrics, test_embeddings, model = downstream_task(
+				task_name="emotion_recognition",
+				embeddings_model="QFM",
+				clustering_method=clustering_method,
+				qfm_path=qfm_path,
+				load_existing=False,
+				valid="combine",
+			)
+			print(f"Metrics for emotion recognition: {metrics}")
 
-	metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_G_and_U, filename="G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3", extraction_function=dataset_extraction_function, model=model, n_samples_U=1000, n_samples_G=1000, use_pi_tilde_approx=True, force_positive_parameters=False)
+			model = joblib.load(f"training/genre_classification_model_{clustering_method}_{qfm_path.split("/")[1]}.joblib")
+			metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_U, filename="U_sigmoid_samples_U=100", extraction_function=dataset_extraction_function, model=model, n_samples_U=100, use_pi_tilde_approx=True, force_positive_parameters=False, qfm_path=qfm_path, clustering_method=clustering_method)
+			metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_U, filename="U_no_sigmoid_samples_U=100", extraction_function=dataset_extraction_function, model=model, n_samples_U=100, use_pi_tilde_approx=False, force_positive_parameters=True, qfm_path=qfm_path, clustering_method=clustering_method)
+			metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_pseudoinverse, filename="pseudoinverse", extraction_function=dataset_extraction_function, model=model,  qfm_path=qfm_path, clustering_method=clustering_method)
 
-	try_transformations("genre_classification", transformations=["G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3"], overwrite_importances_and_losses=True)
-	try_transformations("genre_clustering", transformations=["G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3"], overwrite_importances_and_losses=True)
-	try_transformations("emotion_recognition", transformations=["G_and_U_sigmoid_samples_G=1000_samples_U=1000_repeats=3"], overwrite_importances_and_losses=True)
+
+		try_transformations("genre_classification", qfm_path=qfm_path, clustering_method=clustering_method)
+		try_transformations("genre_clustering", qfm_path=qfm_path, clustering_method=clustering_method)
+		try_transformations("emotion_recognition", qfm_path=qfm_path, clustering_method=clustering_method)
+
+	# try_all("training/fma_small", "gmm", started=True)
+	try_all("training/fma_medium", "kmeans", started=True)
+	
+	
