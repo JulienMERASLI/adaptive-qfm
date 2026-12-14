@@ -1,7 +1,7 @@
 $\DeclareMathOperator*{\argmax}{arg\,max}
 \DeclareMathOperator*{\argmin}{arg\,min}
 \DeclareMathOperator{\diag}{diag}
-\DeclareMathOperator{\vec}{vec}
+\DeclareMathOperator{\ve}{vec}
 \newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
 $
 $\newcommand{\dproduct}[2]{\left\langle #1, #2\right\rangle}
@@ -10,15 +10,15 @@ $
 # Numbers
 
 - $M$: total number of features
-      <!-- - $M'$: total number of features after PCA -->
+  <!-- - $M'$: total number of features after PCA -->
 - $s$: number of feature sets
-      <!-- - $\tilde{s}$: number of feature sets kept -->
+  <!-- - $\tilde{s}$: number of feature sets kept -->
 - $M_i$: number of features in set $i$: $M = \displaystyle\sum_{i=1}^{s} M_i$
-      <!-- - $M_i'$: number of features in set $i$ after PCA: $M' = \displaystyle\sum_{i=1}^{s} M_i'$ -->
+  <!-- - $M_i'$: number of features in set $i$ after PCA: $M' = \displaystyle\sum_{i=1}^{s} M_i'$ -->
 - $N$: number of inputs
 - $W$: number of windows per input
 - $\tilde{M}$: number of features kept: $\tilde{M} = \displaystyle\sum_{i \in J} M_i$
-      <!-- - $K$: number of clusters -->
+  <!-- - $K$: number of clusters -->
 - $K_i$: number of clusters kept after filter for feature set $i$
 - $K'$: number of clusters kept after filter: $K' = \displaystyle\sum_{i=1}^{s} K_i$
 - $\tilde{K}$: number of clusters kept after filter for feature sets kept: $\tilde{K} = \displaystyle\sum_{i \in J} K_i$
@@ -32,10 +32,10 @@ $
 - $i \in [\![1,s]\!]$: index for feature sets. can also be $total$ to refer to $QF_{total}$
 - $j \in [\![1,M]\!]$: index for features
 - $j_i \in [\![1,M_i]\!]$: index for features inside set $i$
-      <!-- - $j_i' \in [\![1,M_i']\!]$: index for features inside set $i$ after QF PCA -->
+  <!-- - $j_i' \in [\![1,M_i']\!]$: index for features inside set $i$ after QF PCA -->
 - $w \in [\![1,W]\!]$: index for windows
 - $n \in [\![1,N]\!]$: index for inputs
-      <!-- - $k \in [\![1,K]\!]$: index for clusters -->
+  <!-- - $k \in [\![1,K]\!]$: index for clusters -->
 - $k_i \in [\![1,K_i]\!]$: index for clusters of feature set $i$ after filter
 - $d_i \in [\![1,D_i]\!]$: index for dimension of WMF embedding of feature set $i$
 - $d_i' \in [\![1,D_i + 2M_i]\!]$: index for dimension of block after concatenation of QF and G1 modules of feature set $i$
@@ -43,7 +43,7 @@ $
 - $\tilde{d} \in [\![1,\tilde{D}]\!]$: index for dimension of the embedding before the final PCA
 - $d' \in [\![1,D']\!]$: index for dimension of the final embedding
 
-- $\tilde{J}\subseteq [\![1,s]\!]$: indices of feature sets to keep
+- $J\subseteq [\![1,s]\!]$: indices of feature sets to keep
 
 # Data
 
@@ -323,7 +323,7 @@ $$
   L &= \norm{(\tilde{Z} - Z)R'}^2 \\
   &= \norm{(\Delta Z) R'}^2 \\
   &= \norm{(\Delta W) R_W' + \left(G A_G^T\tilde{A_G}^T + 1_N \tilde{b_G}^T\right)R_G' - G R_G'}^2 \\
-  &= \norm{\vec((\Delta W) R_W' - G R_G') + (R_G'^T \otimes G A_G^T)\vec(\tilde{A_G}^T) + (R_G'^T \otimes 1_N)\tilde{b_G}}^2 \\
+  &= \norm{\ve((\Delta W) R_W' - G R_G') + (R_G'^T \otimes G A_G^T)\ve(\tilde{A_G}^T) + (R_G'^T \otimes 1_N)\tilde{b_G}}^2 \\
   &= \norm{Y_G - X_G \theta_G}^2
 \end{align*}
 $$
@@ -331,14 +331,14 @@ $$
 with
 
 $$
-  Y_G = \vec(G R_G' - (\Delta W) R_W')
+  Y_G = \ve(G R_G' - (\Delta W) R_W')
   \\
   X_G = \begin{pmatrix}
     R_G'^T \otimes G A_G^T & R_G'^T \otimes 1_N
     \end{pmatrix}
     \\
   \theta_G = \begin{pmatrix}
-    \vec(\tilde{A_G}^T) \\
+    \ve(\tilde{A_G}^T) \\
     \tilde{b_G}
     \end{pmatrix}
 $$
@@ -475,7 +475,7 @@ $$
   \end{align*}
 $$
 
-As $dG=0$, using our decomposition of $W$, we will look at each term seperately. From our previous expression, we can compute:
+As $dG=0$, using our decomposition of $W$, we will look at each term separately. From our previous expression, we can compute:
 
 $$
   d\tilde{W_i} = (V_i^T C_i V_i + \lambda I_{D_i})^{-1}V_i^T \left(d\tilde{C_i}(\tilde{p_i} - V_i \tilde{W_i}) - (\tilde{C_i} - C_i)V_i d\tilde{W_i} + \tilde{C_i}d\tilde{p_i}\right)

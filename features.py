@@ -377,7 +377,6 @@ def _flatten_feature_by_dimension(data: np.ndarray) -> np.ndarray:
 			result[row, dimension] = data[segment, dimension, window]
 	return result
 
-@jit(parallel=True, )
 def _restore_feature_shape(
 	transformed: np.ndarray,
 	original_shape: tuple[int, ...],

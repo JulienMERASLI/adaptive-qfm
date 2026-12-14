@@ -127,7 +127,8 @@ def _replace_values_and_predict(estimator, X, column, values, response_method):
     # TODO: decide how to handle libraries other than numpy and pandas
     X_eval = _flatten_feature_by_dimension(X.copy())
     _safe_assign(X_eval, values, column_indexer=column)
-    pred, _ = _get_response_values(estimator, X_eval, response_method=response_method)
+    pred = getattr(estimator, response_method)(X_eval)
+    # pred, _ = _get_response_values(estimator, X_eval, response_method=response_method)
     return pred.reshape(pred.shape[0], -1)
 
 
@@ -356,7 +357,7 @@ def _ale_categorical(estimator, X, column, x, sample_weight, levels, response_me
         "sample_weight": ["array-like", None],
         "categorical_features": ["array-like", None],
         "feature_names": ["array-like", None],
-        "response_method": [StrOptions({"auto", "predict_proba", "decision_function"})],
+        "response_method": [StrOptions({"auto", "predict_proba", "decision_function", "transform"})],
         "grid_resolution": [Interval(Integral, 2, None, closed="left")],
         "custom_values": [dict, None],
     },
@@ -506,8 +507,8 @@ def accumulated_local_effects(
     """
     check_is_fitted(estimator)
 
-    if not (is_classifier(estimator) or is_regressor(estimator)):
-        raise ValueError("'estimator' must be a fitted regressor or classifier.")
+    # if not (is_classifier(estimator) or is_regressor(estimator)):
+    #     raise ValueError("'estimator' must be a fitted regressor or classifier.")
 
     if is_classifier(estimator) and isinstance(estimator.classes_[0], np.ndarray):
         raise ValueError("Multiclass-multioutput estimators are not supported")

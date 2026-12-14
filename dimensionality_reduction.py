@@ -14,7 +14,7 @@ from tqdm import tqdm
 import os
 import pandas as pd
 
-from downstream_tasks import TaskType, ValidType, downstream_task, extract_gtzan, task_options
+from downstream_tasks import TaskName, ValidType, downstream_task, extract_gtzan, task_options
 from features import FEATURE_NAMES, FeatureExtractor, _flatten_feature_by_dimension, flatten_dict
 from qfm_inference import compute_wmf, infer_qfm_embeddings, postprocessing, transform
 from qfm_training import _read_unigram_archive
@@ -515,7 +515,7 @@ def optimization_U(features, feature_sets_kept, Ki, transformation_G, scalers, p
 	T_tilde = build_T_tilde(theta_opt, feature_sets_kept, Ki)
 	return T_tilde
 
-def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, damp=1e-3, check_conditioning=False, qfm_path="training/fma_small", clustering_method="kmeans"):
+def optimization_G_and_U(features_G, features_U, feature_sets_kept, Mi, Ki, scalers, pca, n_repeats=5, use_pseudoinverse=True, damp_G: float = 0, damp_U=1e-3, use_pi_tilde_approx=True, force_positive_parameters=False, check_conditioning=False, qfm_path="training/fma_small", clustering_method="kmeans"):
 	T_G = T(feature_sets_kept, Mi)
 	T_U = T(feature_sets_kept, Ki)
 
@@ -575,7 +575,7 @@ def _cached_subset_transformations(archive, subset_key):
 		"b_U_tilde": archive[b_U_key] if b_U_key in archive else None,
 	}
 
-def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, max_subset_size = len(FEATURE_NAMES) - 1, filename=None, overwrite=False, valid: ValidType = "combine", extraction_function=extract_gtzan, task_name: TaskType = "genre_classification", qfm_path="training/fma_small", clustering_method="kmeans", *args, **kwargs):
+def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, max_subset_size = len(FEATURE_NAMES) - 1, filename=None, overwrite=False, valid: ValidType = "combine", extraction_function=extract_gtzan, task_name: TaskName = "genre_classification", qfm_path="training/fma_small", clustering_method="kmeans", *args, **kwargs):
 	feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
 	metrics = {}
 	embeddings = {}
@@ -583,7 +583,7 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 	subsets = [list(combinations(feature_sets.keys(), r)) for r in range(1, max_subset_size + 1)]  
 	subsets = [list(sublist) for g in subsets for sublist in g] 
 
-	dataset = extraction_function(valid="test")
+	dataset = extraction_function(valid=valid)
 	dataset_extraction_function = lambda *args, **kwargs: dataset
 
 	transformations = {}
@@ -715,7 +715,7 @@ def load_model_and_features(n_samples = None, qfm_path="training/fma_small"):
 
 	return scalers, pca, flattened_features
 
-def test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model=None, model_factory=None, task_name: TaskType = "genre_classification", dataset_path=None, sample_rate=22050, hop_size=512, qfm_path="training/fma_small", clustering_method="kmeans", extraction_function=None, task_dataset_name=None, scoring_function=None, prediction_method=None, load_existing=False, valid: ValidType = "combine", feature_sets_kept=None, **kwargs):
+def test_transformations(T_U, T_G, T_U_tilde, T_G_tilde, model=None, model_factory=None, task_name: TaskName = "genre_classification", dataset_path=None, sample_rate=22050, hop_size=512, qfm_path="training/fma_small", clustering_method="kmeans", extraction_function=None, task_dataset_name=None, scoring_function=None, prediction_method=None, load_existing=False, valid: ValidType = "combine", feature_sets_kept=None, **kwargs):
 	train = True
 	if model is not None:
 		model_factory = lambda: model
@@ -802,7 +802,7 @@ def get_all_saved_transformations(path = "training/fma_small", limit=True):
 			transformations.append(key)
 	return transformations
 
-def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=True, transformations=None, max_subset_size=len(FEATURE_NAMES) - 1, overwrite_importances_and_losses=False, overwrite_models=False, qfm_path="training/fma_small", clustering_method="kmeans", valid: ValidType = "combine"):
+def try_transformations(task_name: TaskName, limit=True, ignore_existing_models=True, transformations=None, max_subset_size=len(FEATURE_NAMES) - 1, overwrite_importances_and_losses=False, overwrite_models=False, qfm_path="training/fma_small", clustering_method="kmeans", valid: ValidType = "combine"):
 	print(f"Trying all saved transformations for task {task_name}...")
 	Mi, Ki = get_Mi_Ki(qfm_path=qfm_path, clustering_method=clustering_method)
 	extraction_function = task_options[task_name]["extraction_function"]
@@ -850,7 +850,7 @@ def try_transformations(task_name: TaskType, limit=True, ignore_existing_models=
 		dataframe_losses.to_csv(losses_path)
 		joblib.dump(models, models_path)
 
-def try_damp_optimization(task_name: TaskType, to_optimize: Literal["G", "U"], min=-6, max=3, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
+def try_damp_optimization(task_name: TaskName, to_optimize: Literal["G", "U"], min=-6, max=3, qfm_path="training/fma_small", clustering_method="kmeans", **kwargs):
 	if (to_optimize == "G"):
 		fn = compute_metrics_after_optimization_G
 	else:
@@ -887,7 +887,7 @@ def try_damp_optimization(task_name: TaskType, to_optimize: Literal["G", "U"], m
 		for i in r:
 			os.remove(f"{qfm_path}/lsmr_results_{to_optimize}_samples=1000_damp=10^{i}.joblib")
 
-def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filename, qfm_path="training/fma_small"):
+def combine_dataframes(task_name: TaskName, importances_dict, losses_dict, filename, qfm_path="training/fma_small"):
 	importances_path = f"{qfm_path}/transformations_importances_{task_name}.csv"
 	losses_path = f"{qfm_path}/transformations_losses_{task_name}.csv"
 	if os.path.exists(importances_path) and os.path.exists(losses_path):
@@ -908,51 +908,10 @@ def combine_dataframes(task_name: TaskType, importances_dict, losses_dict, filen
 
 
 
-if (__name__ == "__main__"):
-	def try_all(qfm_path, clustering_method, started=False):
-		dataset = extract_gtzan(valid="combine", y_only=True)
-		dataset_extraction_function = lambda *args, **kwargs: dataset
-		Mi, Ki = get_Mi_Ki(qfm_path=qfm_path, clustering_method=clustering_method)
-		if (not started):
-			predictions, metrics, test_embeddings, model = downstream_task(
-				task_name="genre_classification",
-				embeddings_model="QFM",
-				clustering_method=clustering_method,
-				qfm_path=qfm_path,
-				load_existing=False,
-				valid="combine",
-			)
-			print(f"Metrics for genre classification: {metrics}")
-			predictions, metrics, test_embeddings, model = downstream_task(
-				task_name="genre_clustering",
-				embeddings_model="QFM",
-				clustering_method=clustering_method,
-				qfm_path=qfm_path,
-				load_existing=False,
-				valid="combine",
-			)
-			print(f"Metrics for genre clustering: {metrics}")
-			predictions, metrics, test_embeddings, model = downstream_task(
-				task_name="emotion_recognition",
-				embeddings_model="QFM",
-				clustering_method=clustering_method,
-				qfm_path=qfm_path,
-				load_existing=False,
-				valid="combine",
-			)
-			print(f"Metrics for emotion recognition: {metrics}")
-
-			model = joblib.load(f"training/genre_classification_model_{clustering_method}_{qfm_path.split("/")[1]}.joblib")
-			metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_U, filename="U_sigmoid_samples_U=100", extraction_function=dataset_extraction_function, model=model, n_samples_U=100, use_pi_tilde_approx=True, force_positive_parameters=False, qfm_path=qfm_path, clustering_method=clustering_method)
-			metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_after_optimization_U, filename="U_no_sigmoid_samples_U=100", extraction_function=dataset_extraction_function, model=model, n_samples_U=100, use_pi_tilde_approx=False, force_positive_parameters=True, qfm_path=qfm_path, clustering_method=clustering_method)
-			metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_pseudoinverse, filename="pseudoinverse", extraction_function=dataset_extraction_function, model=model,  qfm_path=qfm_path, clustering_method=clustering_method)
-
-
-		try_transformations("genre_classification", qfm_path=qfm_path, clustering_method=clustering_method)
-		try_transformations("genre_clustering", qfm_path=qfm_path, clustering_method=clustering_method)
-		try_transformations("emotion_recognition", qfm_path=qfm_path, clustering_method=clustering_method)
-
-	# try_all("training/fma_small", "gmm", started=True)
-	try_all("training/fma_medium", "kmeans", started=True)
+# if (__name__ == "__main__"):
+	# model = joblib.load("training/genre_classification_model_kmeans_fma_small.joblib")
+	# Mi, Ki = get_Mi_Ki(qfm_path="training/fma_small", clustering_method="kmeans")
+	# metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_pseudoinverse, filename=None, task_name="genre_classification", model=model, extraction_function=extract_gtzan, qfm_path="training/fma_small", clustering_method="kmeans")
+	# print(importances)
 	
 	

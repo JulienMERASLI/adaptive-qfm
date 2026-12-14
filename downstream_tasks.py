@@ -616,7 +616,7 @@ def compute_metrics_music_tagging(y_test, predictions):
 	mean_predictions = chunk_mean(predictions, N_chunks_MTT)
 	return roc_auc_score(y_test_original, mean_predictions, average="macro", multi_class="ovr"), average_precision_score(y_test_original, mean_predictions, average="macro")
 
-TaskType = Literal["genre_classification", "genre_clustering", "emotion_recognition", "music_tagging"]
+TaskName = Literal["genre_classification", "genre_clustering", "emotion_recognition", "music_tagging"]
 EmbeddingsModel = Literal["QFM", "G1"]
 TaskOptions = TypedDict("TaskOptions", {
 	"task_dataset_name": str,
@@ -627,9 +627,9 @@ TaskOptions = TypedDict("TaskOptions", {
 	}
 )
 
-task_names = get_args(TaskType)
+task_names = get_args(TaskName)
 
-task_options: dict[TaskType, TaskOptions] = {
+task_options: dict[TaskName, TaskOptions] = {
 	"genre_classification": {
 		"task_dataset_name": "gtzan",
 		"extraction_function": extract_gtzan,
@@ -662,7 +662,7 @@ task_options: dict[TaskType, TaskOptions] = {
 }
 
 def downstream_task(
-	task_name: TaskType,
+	task_name: TaskName,
 	sample_rate: int = 22050,
 	hop_size: int = 512,
 	embeddings_model: EmbeddingsModel = "QFM",
