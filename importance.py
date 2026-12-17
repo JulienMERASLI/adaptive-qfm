@@ -265,9 +265,9 @@ def compute_permutation_importance(importance: ModelImportance, task_name, qfm_m
 	np.savez(f"training/permutation_importance_{task_name}_{qfm_model_name}.npz", **r, columns=importance.feature_sets_test_df.columns) # pyright: ignore[reportArgumentType]
 	return r
 
-def compute_shap_importance(importance: ModelImportance, task_name, qfm_model_name, n_samples=2, *args, **kwargs):
-	explainer, shap_values = importance.shap_importance(n_samples=n_samples)
+def compute_shap_importance(importance: ModelImportance, task_name, qfm_model_name, n_samples=2, response_method=None, *args, **kwargs):
 		
+	explainer, shap_values = importance.shap_importance(n_samples=n_samples, response_method=response_method)
 	np.savez(f"training/shap_importance_{task_name}_{qfm_model_name}.npz", values=shap_values.values, base_values=shap_values.base_values, data=shap_values.data, feature_names=shap_values.feature_names)  # type: ignore
 	return explainer, shap_values
 
@@ -300,17 +300,17 @@ def importance(importance_method, task_name: TaskName, qfm_path, clustering_meth
 
 if (__name__ == "__main__"):
 
-	task = "emotion_recognition"
-	started_at = perf_counter()
-	result = importance(importance_method="ale", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", response_method="auto") # pyright: ignore[reportArgumentType]
-	print(f"ale Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")
-	started_at = perf_counter()
-	result = importance(importance_method="shap", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", n_samples=200) # pyright: ignore[reportArgumentType]
-	print(f"shap Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")
 	task = "genre_clustering"
-	started_at = perf_counter()
-	result = importance(importance_method="ale", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", response_method="transform") # pyright: ignore[reportArgumentType]
-	print(f"ale Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")
+	# started_at = perf_counter()
+	# result = importance(importance_method="ale", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", response_method="auto") # pyright: ignore[reportArgumentType]
+	# print(f"ale Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")
+	# started_at = perf_counter()
+	# result = importance(importance_method="shap", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", n_samples=200) # pyright: ignore[reportArgumentType]
+	# print(f"shap Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")
+	# task = "genre_clustering"
+	# started_at = perf_counter()
+	# result = importance(importance_method="ale", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", response_method="transform") # pyright: ignore[reportArgumentType]
+	# print(f"ale Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")
 	started_at = perf_counter()
 	result = importance(importance_method="shap", task_name=task, qfm_path="training/fma_small", clustering_method="kmeans", n_samples=200, response_method="transform") # pyright: ignore[reportArgumentType]
 	print(f"shap Importance computation for {task} took {perf_counter() - started_at:.2f} seconds")

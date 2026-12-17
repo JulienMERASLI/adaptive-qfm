@@ -664,26 +664,27 @@ def compute_importances_subsets(Mi, Ki, fn, model=None, model_factory = None, ma
 	
 	return metrics, importances, losses, models
 
-def test_first_order_approximation(importances, max_subset_size = len(FEATURE_NAMES) - 1):
+def test_first_order_approximation(importances, n_metrics, max_subset_size = len(FEATURE_NAMES) - 1):
 	feature_sets = {feature_name: True for feature_name in FEATURE_NAMES}
 	subsets = [list(combinations(feature_sets.keys(), r)) for r in range(1, max_subset_size + 1)]  
-	errors = []
-	absolute_errors = []
+	errors = [[] for _ in range(n_metrics)]
+	absolute_errors = [[] for _ in range(n_metrics)]
 	for i in range(2, max_subset_size + 1):
-		errors_i = []
-		absolute_errors_i = []
+		errors_i = [[] for _ in range(n_metrics)]
+		absolute_errors_i = [[] for _ in range(n_metrics)]
 		for subset in subsets[i-1]:
-			subset_key = "_".join(subset)
-			approx_importance = np.sum([importances[feature_name] for feature_name in subset])
-			actual_importance = importances[subset_key]
-			error = (actual_importance - approx_importance) / actual_importance
-			absolute_error = np.abs(error)
-			errors_i.append(error)
-			absolute_errors_i.append(absolute_error)
-		errors.append(np.mean(errors_i))
-		absolute_errors.append(np.mean(absolute_errors_i))
+			for j in range(n_metrics):
+				subset_key = f"{"_".join(subset)}_{j}"
+				approx_importance = np.sum([importances[f"{feature_name}_{j}"] for feature_name in subset])
+				actual_importance = importances[subset_key]
+				error = (actual_importance - approx_importance)
+				absolute_error = np.abs(error)
+				errors_i[j].append(error)
+				absolute_errors_i[j].append(absolute_error)
+		for j in range(n_metrics):
+			errors[j].append(np.mean(errors_i[j]))
+			absolute_errors[j].append(np.mean(absolute_errors_i[j]))
 
-	@jit
 	def compute_weighted_mean(errors):
 		total_samples = np.sum([len(subset) for subset in subsets[1:]])
 		weighted_mean = np.sum([errors[i] * len(subsets[i+1]) for i in range(len(errors))]) / total_samples
@@ -691,8 +692,8 @@ def test_first_order_approximation(importances, max_subset_size = len(FEATURE_NA
 	return {
 		"errors": errors,
 		"absolute_errors": absolute_errors,
-		"mean_error": compute_weighted_mean(errors),
-		"mean_absolute_error": compute_weighted_mean(absolute_errors),
+		"mean_error": [compute_weighted_mean(errors[j]) for j in range(n_metrics)],
+		"mean_absolute_error": [compute_weighted_mean(absolute_errors[j]) for j in range(n_metrics)],
 	}
 
 
@@ -908,10 +909,33 @@ def combine_dataframes(task_name: TaskName, importances_dict, losses_dict, filen
 
 
 
-# if (__name__ == "__main__"):
-	# model = joblib.load("training/genre_classification_model_kmeans_fma_small.joblib")
-	# Mi, Ki = get_Mi_Ki(qfm_path="training/fma_small", clustering_method="kmeans")
-	# metrics, importances, losses, models = compute_importances_subsets(Mi, Ki, compute_metrics_pseudoinverse, filename=None, task_name="genre_classification", model=model, extraction_function=extract_gtzan, qfm_path="training/fma_small", clustering_method="kmeans")
-	# print(importances)
-	
+if (__name__ == "__main__"):
+	def test(qfm_path, task):
+		suffix = ""
+		if ("gmm" in qfm_path):
+			suffix = "_gmm"
+		if ("medium" in qfm_path):
+			suffix = "_medium"
+		importances_path = f"training/{qfm_path}/transformations_importances_{task}{suffix}.csv"
+		df = pd.read_csv(importances_path, index_col=0).transpose()
+		r_average = {}
+		r2 = {}
+		n_metrics = 3 if task == "genre_classification" else 2
+		for index, row in df.iterrows():
+			if (index == "pseudoinverse" or index == "G_samples=1000" or index == "U_sigmoid_samples=100" or index == "U_no_sigmoid_samples=100" or index == "U_sigmoid_samples_U=100" or index == "U_no_sigmoid_samples_U=100"):
+				r1 = test_first_order_approximation(row, n_metrics=n_metrics)
+				r_average[index] = [float(r1["mean_absolute_error"][i]) for i in range(n_metrics)] # type: ignore
+				r2[index] = [float(r1["absolute_errors"][i][0]) for i in range(n_metrics)] # type: ignore
+		return r_average, r2
+	errorsaverage = {}
+	errors2 = {}
+	for path in ["fma_small/kmeans", "fma_small/gmm", "fma_medium"]:
+		errorsaverage[path] = {}
+		errors2[path] = {}
+		for task in ["genre_classification", "genre_clustering", "emotion_recognition"]:
+			errors = test(path, task)
+			errorsaverage[path][task] = errors[0]
+			errors2[path][task] = errors[1]
+	print(errors2)
+	print(errorsaverage)
 	
